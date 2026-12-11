@@ -8,23 +8,20 @@ import { Lines } from '../../charts'
 import { addDays, cx, fmtDate, fmtMin, today } from '../../util'
 import { Md } from '../../md'
 
-const Jobs = lazy(() => import('../jobs/Jobs'))
 
-type Tab = 'checkin' | 'mocks' | 'jobs' | 'history'
+type Tab = 'checkin' | 'mocks' | 'history'
 export default function Log({ tab }: { tab?: string }) {
   const modules = useModules()
-  const jobsEnabled = modules.some(m => m.id === 'jobs' && m.enabled)
   const mocksEnabled = modules.some(m => m.id === 'mocks' && m.enabled)
-  const t = (tab === 'jobs' && !jobsEnabled || tab === 'mocks' && !mocksEnabled ? 'checkin' : ['checkin', 'mocks', 'jobs', 'history'].includes(tab || '') ? tab : 'checkin') as Tab
+  const t = (tab === 'mocks' && !mocksEnabled ? 'checkin' : ['checkin', 'mocks', 'history'].includes(tab || '') ? tab : 'checkin') as Tab
   return (
     <>
       <Header title="Log" sub="Record what you did and how you felt." />
       <main class="page">
-        <Seg<Tab> value={t} onChange={(v) => go('log/' + v, true)} options={[['checkin', 'Check-in'], ...(mocksEnabled ? [['mocks', 'Mocks'] as [Tab, string]] : []), ...(jobsEnabled ? [['jobs', 'Jobs'] as [Tab, string]] : []), ['history', 'History']]} />
-        {t === 'checkin' && <CheckIn jobsEnabled={jobsEnabled} />}
+        <Seg<Tab> value={t} onChange={(v) => go('log/' + v, true)} options={[['checkin', 'Check-in'], ...(mocksEnabled ? [['mocks', 'Mocks'] as [Tab, string]] : []), ['history', 'History']]} />
+        {t === 'checkin' && <CheckIn />}
         {t === 'mocks' && mocksEnabled && <Mocks />}
-        {t === 'jobs' && jobsEnabled && <Suspense fallback={<Loading />}><Jobs startTimer={new URLSearchParams(location.hash.split('?')[1] || '').get('start') === '1'} /></Suspense>}
-        {t === 'history' && <History jobsEnabled={jobsEnabled} />}
+        {t === 'history' && <History />}
       </main>
     </>
   )
@@ -41,7 +38,7 @@ function Scale({ value, onChange, label }: { value: number | null; onChange: (n:
   )
 }
 
-function CheckIn({ jobsEnabled }: { jobsEnabled: boolean }) {
+function CheckIn() {
   const d = today()
   const { data, error, loading, reload } = useLoad(async () => {
     const [ci, subjects] = await Promise.all([getCheckin(d).catch(() => null), getSubjects().catch(() => [])])
@@ -86,7 +83,6 @@ function CheckIn({ jobsEnabled }: { jobsEnabled: boolean }) {
         <label class="toggle"><span>Gym done</span><input type="checkbox" checked={f.gym_done} onChange={() => set({ gym_done: !f.gym_done })} /><i /></label>
         <label class="toggle"><span>Revision done</span><input type="checkbox" checked={f.revision_done} onChange={() => set({ revision_done: !f.revision_done })} /><i /></label>
         <div class="srow"><span>Sleep (hours)</span><Stepper value={f.sleep_hours} step={0.5} max={14} onChange={(v) => set({ sleep_hours: v })} /></div>
-        {jobsEnabled && <><div class="srow"><span>Job time</span><b>{fmtMin(data?.ci?.job_minutes ?? 0)}</b></div><div class="srow"><span>Job applications</span><Stepper value={f.job_applications} onChange={(v) => set({ job_applications: v })} /></div><div class="srow"><span>Outreach</span><Stepper value={f.referrals_sent} onChange={(v) => set({ referrals_sent: v })} /></div></>}
       </details>
       <details class="log-details"><summary>Energy and mood <span>Optional</span></summary><Scale label="Energy" value={f.energy} onChange={(n) => set({ energy: n })} /><Scale label="Mood" value={f.mood} onChange={(n) => set({ mood: n })} /></details>
       <Field label="Notes"><textarea rows={3} value={f.notes} onInput={(e) => set({ notes: val(e) })} placeholder="How did the day go?" /></Field>
@@ -148,7 +144,7 @@ function MockForm({ onClose, onDone }: { onClose: () => void; onDone: () => void
   )
 }
 
-function History({ jobsEnabled }: { jobsEnabled: boolean }) {
+function History() {
   const t = today()
   const { data, error, loading, reload } = useLoad(() => getCheckins(addDays(t, -45), t), [])
   if (loading || !data) return <Loading error={error} retry={reload} />
@@ -163,7 +159,7 @@ function History({ jobsEnabled }: { jobsEnabled: boolean }) {
           <div class="row wrap gap">
             {c.gym_done ? <span class="tag">gym</span> : null}{c.sleep_hours != null && <span class="tag">sleep {c.sleep_hours}h</span>}
             {c.energy != null && <span class="tag">energy {c.energy}</span>}{c.mood != null && <span class="tag">mood {c.mood}</span>}
-            {jobsEnabled && c.job_applications ? <span class="tag">{c.job_applications} apps</span> : null}
+            
           </div>
           {c.notes && <small class="muted"><Md text={c.notes}/></small>}
         </li>)

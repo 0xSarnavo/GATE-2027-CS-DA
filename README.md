@@ -41,7 +41,6 @@ The `app_data` Docker volume holds the database and built-in backups. `docker co
 - `04-VIDEOS.md` — English/Hinglish lessons in 2–3-video chunks
 - `05-PRACTICE-AND-BOOKS.md` — ten years of CS, all DA years, and book picks
 - `06-ADMISSIONS.md` — DA-accepting IIT/IISc programmes
-- `07-JOB-HUNT.md` — a small daily applications and referral routine
 - `papers/` and `syllabi/` — official downloaded PDFs where available
 - `papers-html/` — ready-to-open mock-test pages: one per paper (65 Q / 100 marks / 3 h), all-years, and subject-grouped; `index.html` is the entry point
 - `app/` — the self-hostable study app (PWA): planner, learn, practice (subject-wise + year-wise browse, timer on/off, worked examples with solutions), timed tests (past papers + mocks), review

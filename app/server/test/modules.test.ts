@@ -3,8 +3,8 @@ import { resolveModules } from "../modules/config";
 import { generatePlan } from "../modules/planner/generate";
 
 test("module config and env preserve registry order and reject unknown ids", () => {
-  expect(resolveModules(["jobs", "planner"])).toEqual(["planner", "jobs"]);
-  expect(resolveModules(["jobs"], "practice,planner")).toEqual(["planner", "practice"]);
+  expect(resolveModules(["insights", "planner"])).toEqual(["planner", "insights"]);
+  expect(resolveModules(["insights"], "practice,planner")).toEqual(["planner", "practice"]);
   expect(() => resolveModules([], "unknown")).toThrow();
 });
 test("planner respects paper, order, breaks and fixed routine", () => {

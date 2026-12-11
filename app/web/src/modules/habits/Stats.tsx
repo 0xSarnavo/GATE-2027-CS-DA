@@ -13,7 +13,6 @@ export default function Stats() {
   const energy=useLoad(()=>getEnergyAnalytics().catch(()=>null),[])
   const scores=useLoad(()=>getScores().catch(()=>null),[])
   const modules = useModules()
-  const jobsEnabled = modules.some(m => m.id === 'jobs' && m.enabled)
   const mocksEnabled = modules.some(m => m.id === 'mocks' && m.enabled)
   const { data, error, loading, reload } = useLoad(async () => {
     const [s, st, tp, settings] = await Promise.all([getStats().catch(() => ({})), getStreaks().catch(() => ({})), getTopics().catch(() => []), getSettings().catch(() => ({}))])
@@ -36,7 +35,7 @@ export default function Stats() {
       <Header title="Stats" onBack />
       <main class="page">
         <section class="card streak-grid">
-          {(['study', 'gym', 'revision', 'job'] as const).filter(k => k === 'job' ? jobsEnabled : k === 'gym' ? !('routine_blocks' in settings) || String(settings.routine_blocks).toLowerCase().includes('gym') : true).map((k) => (
+          {(['study', 'gym', 'revision'] as const).filter(k => k === 'gym' ? !('routine_blocks' in settings) || String(settings.routine_blocks).toLowerCase().includes('gym') : true).map((k) => (
             <div class={'sbox' + (st?.[k]?.today_done ? ' on' : '')}><b>{st?.[k]?.current ?? 0}</b><span>{k}</span><small>best {st?.[k]?.longest ?? 0}</small></div>
           ))}
         </section>

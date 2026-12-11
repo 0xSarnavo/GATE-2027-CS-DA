@@ -93,7 +93,6 @@ export function buildApp() {
       : /^\/(cards|games)(?:\/|$)/.test(path) ? "review"
       : /^\/(mocks|strategy)(?:\/|$)/.test(path) ? "mocks"
       : /^\/(checkins|streaks|stats|log|analytics|push)(?:\/|$)/.test(path) ? "habits"
-      : /^\/jobs(?:\/|$)/.test(path) ? "jobs"
       : /^\/(doubts|reports|digest)(?:\/|$)/.test(path) ? "insights" : undefined;
     if (module && !enabledModules().includes(module)) return c.json({ error: { code: "not_found", message: "module disabled", details: {} } }, 404);
     await next();

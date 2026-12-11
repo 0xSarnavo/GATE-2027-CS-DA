@@ -59,8 +59,7 @@ export default function Today({ query }: { query?: URLSearchParams }) {
   if (loading || !data) return <><Header title="Today" sub="Your plan for today." /><main class="page"><Loading error={error} retry={reload} /></main></>
   if (!data.day) return <><Header title="Today" sub="Your plan for today." /><main class="page"><Empty art="rest" title="Your plan starts later">Open Plan to see your first study day.</Empty><button class="btn primary" onClick={() => go('plan')}>Open Plan</button></main></>
   const { day, due, streaks } = data
-  const jobsOn = useModules().some((m) => m.id === 'jobs' && m.enabled)
-  const tasks = day.tasks.filter((t) => jobsOn || t.type !== 'job')
+  const tasks = day.tasks.filter((t) => t.type !== 'job')
   const study = studyTasks(tasks)
   const planned = plannedMin(study), done = data.done_minutes ?? 0
   const exam = settings.data?.exam_date || data.date
@@ -150,7 +149,7 @@ export default function Today({ query }: { query?: URLSearchParams }) {
         </div>
       </main>
       {sheets}
-      {checkinOpen && <QuickCheckIn date={data.date} jobsEnabled={modules.some(m => m.id === 'jobs' && m.enabled)} onClose={() => { setCheckinOpen(false); checkin.reload() }} />}
+      {checkinOpen && <QuickCheckIn date={data.date} onClose={() => { setCheckinOpen(false); checkin.reload() }} />}
       {capOpen && <Capacity date={data.date} init={cap} onClose={() => setCapOpen(false)} onDone={() => { setCapOpen(false); reload() }} />}
     </>
   )
@@ -186,20 +185,18 @@ function Capacity({ date, init, onClose, onDone }: { date: string; init: number;
 }
 void todayFn
 
-function QuickCheckIn({ date, jobsEnabled, onClose }: { date: string; jobsEnabled: boolean; onClose: () => void }) {
+function QuickCheckIn({ date, onClose }: { date: string; onClose: () => void }) {
   const { data, loading, error, reload } = useLoad(() => getCheckin(date), [date])
   const subjects = useLoad(getSubjects, [])
   const [f, setF] = useState<any>(null)
   const [minutes, setMinutes] = useState<Record<string, number>>({})
   useEffect(() => { if (data) setF({ energy: data.energy ?? 3, mood: data.mood ?? 3, sleep_hours: data.sleep_hours ?? 7, gym_done: !!data.gym_done,
-    job_applications: data.job_counts.applications, referrals_sent: data.job_counts.outreach, notes: data.notes ?? '' }) }, [data])
-  const save = async () => { try { const { job_applications, referrals_sent, ...rest } = f; const r = await putCheckin(date, { ...rest, ...(jobsEnabled ? { job_applications, referrals_sent } : {}), ...(Object.keys(minutes).length ? { study_minutes: minutes } : {}) }); toast(isQueued(r) ? 'Saved offline' : 'Check-in saved'); onClose() } catch (e: any) { toast(e.message) } }
+    notes: data.notes ?? '' }) }, [data])
+  const save = async () => { try { const r = await putCheckin(date, { ...f, ...(Object.keys(minutes).length ? { study_minutes: minutes } : {}) }); toast(isQueued(r) ? 'Saved offline' : 'Check-in saved'); onClose() } catch (e: any) { toast(e.message) } }
   return <Sheet title="Evening check-in" onClose={onClose}>{loading || !f ? <Loading error={error} retry={reload} /> : <>
-    <p>{fmtMin(data?.study_minutes_total ?? 0)} study{jobsEnabled ? ` · ${fmtMin(data?.job_minutes ?? 0)} job time` : ''}</p>
+    <p>{fmtMin(data?.study_minutes_total ?? 0)} study</p>
     {Object.keys({ ...data?.auto_minutes, ...data?.manual_minutes }).map(id => <div class="srow"><span>{subjects.data?.find(s => s.id === id)?.name ?? id}</span><Stepper value={minutes[id] ?? data?.manual_minutes[id] ?? data?.auto_minutes[id]} step={15} onChange={v => setMinutes({ ...minutes, [id]: v })} /></div>)}
-    {jobsEnabled && <><div class="srow"><span>Applications</span><Stepper value={f.job_applications} onChange={v => setF({ ...f, job_applications: v })} /></div>
-    <div class="srow"><span>Outreach</span><Stepper value={f.referrals_sent} onChange={v => setF({ ...f, referrals_sent: v })} /></div></>}
-    <label class="toggle"><span>Gym done</span><input type="checkbox" checked={f.gym_done} onChange={() => setF({ ...f, gym_done: !f.gym_done })} /><i /></label>
+        <label class="toggle"><span>Gym done</span><input type="checkbox" checked={f.gym_done} onChange={() => setF({ ...f, gym_done: !f.gym_done })} /><i /></label>
     <Field label="Sleep (hours)"><input type="number" min="0" max="24" step="0.5" value={f.sleep_hours} onInput={e => setF({ ...f, sleep_hours: +(e.target as HTMLInputElement).value })} /></Field>
     <Field label="Energy (1–5)"><input type="range" min="1" max="5" value={f.energy} onInput={e => setF({ ...f, energy: +(e.target as HTMLInputElement).value })} /><output>{f.energy} of 5</output></Field>
     <Field label="Mood (1–5)"><input type="range" min="1" max="5" value={f.mood} onInput={e => setF({ ...f, mood: +(e.target as HTMLInputElement).value })} /><output>{f.mood} of 5</output></Field>

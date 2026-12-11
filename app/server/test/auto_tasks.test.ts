@@ -106,13 +106,12 @@ test('Got it and card reviews can complete their corresponding tasks', async () 
   expect((db.query('SELECT auto_done FROM plan_tasks WHERE id=?').get(card) as any).auto_done).toBe(1)
 })
 
-test('job timer or editable activity targets complete job tasks; gym never does', async () => {
+test('editable activity targets complete activity tasks; gym never does', async () => {
   const job = task('Job hunt: applications and outreach', 'job', null, 1)
   const gym = task('Gym', 'gym', null, 0)
   expect((await call('POST', '/plan/active-time', { id: uuid(), date: day, kind: 'job', seconds: 60 })).status).toBe(200)
   expect((db.query('SELECT auto_done FROM plan_tasks WHERE id=?').get(job) as any).auto_done).toBe(1)
   expect((db.query('SELECT auto_done FROM plan_tasks WHERE id=?').get(gym) as any).auto_done).toBe(0)
-  expect((await call('GET', '/jobs/today')).body.minutes).toBeGreaterThanOrEqual(1)
   const target = task('Job hunt: applications and outreach', 'job', null, 120)
   await call('PUT', `/checkins/${day}`, { job_applications: 2, referrals_sent: 2, gym_done: true })
   expect((db.query('SELECT auto_reason FROM plan_tasks WHERE id=?').get(target) as any).auto_reason).toContain('applications')

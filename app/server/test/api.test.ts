@@ -298,8 +298,8 @@ describe("misc", () => {
     expect((await j("GET", "/api/streaks")).body.study).toBeDefined();
     expect((await j("GET", "/api/log?from=2026-11-01&to=2026-11-03")).body.days.length).toBe(3);
     const h = { Authorization: "Bearer tok", "Idempotency-Key": "k1" };
-    const a = await j("POST", "/api/jobs", { company: "Idem" }, h);
-    const b = await j("POST", "/api/jobs", { company: "Idem" }, h);
+    const a = await j("POST", "/api/attempts", { question_id: "2024-CS1-q1", given_answer: "A", time_s: 5 }, h);
+    const b = await j("POST", "/api/attempts", { question_id: "2024-CS1-q1", given_answer: "A", time_s: 5 }, h);
     expect(b.body.id).toBe(a.body.id);
     expect((await j("GET", "/api/nothing")).status).toBe(404);
     expect(addDays("2026-01-31", 1)).toBe("2026-02-01");
@@ -307,13 +307,13 @@ describe("misc", () => {
 });
 
 describe("module switches", () => {
-  test("disabled jobs route returns 404 while practice remains available", async () => {
+  test("disabled habits route returns 404 while practice remains available", async () => {
     const before = await j("GET", "/api/modules");
-    expect(before.body.items.find((x: any) => x.id === "jobs").enabled).toBe(true);
-    expect((await j("PATCH", "/api/modules/jobs", { enabled: false })).status).toBe(200);
-    expect((await j("GET", "/api/jobs")).status).toBe(404);
+    expect(before.body.items.find((x: any) => x.id === "habits").enabled).toBe(true);
+    expect((await j("PATCH", "/api/modules/habits", { enabled: false })).status).toBe(200);
+    expect((await j("GET", "/api/stats/overview")).status).toBe(404);
     expect((await j("GET", "/api/questions?limit=1")).status).toBe(200);
-    await j("PATCH", "/api/modules/jobs", { enabled: true });
+    await j("PATCH", "/api/modules/habits", { enabled: true });
   });
 });
 

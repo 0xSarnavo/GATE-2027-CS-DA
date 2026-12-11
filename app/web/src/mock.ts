@@ -78,8 +78,6 @@ const attempts: any[] = []
 const mistakes: any[] = []
 const mocks: any[] = [{ id: 'm1', date: '2026-10-01', paper: 'CS', year: 2024, session: 'S1', label: 'CS 2024 S1', raw_score: 38, max_score: 100, accuracy_percent: 61, time_issue: 'ran out' },
   { id: 'm2', date: '2026-10-04', paper: 'DA', year: 2024, session: '', label: 'DA 2024', raw_score: 46, max_score: 100, accuracy_percent: 68 }]
-const jobs: any[] = [{ id: 'j1', company: 'Acme Corp', role: 'Backend Engineer', date_applied: '2026-10-02', response: 'ack', next_follow_up: '2026-10-05' },
-  { id: 'j2', company: 'Globex', role: 'ML Engineer', date_applied: '2026-10-04', response: 'none', next_follow_up: '2026-10-12' }]
 const checkins: any[] = []
 const cards: any[] = [
   ['Bayes rule', '$P(A\\mid B)=\\frac{P(B\\mid A)P(A)}{P(B)}$'], ['Variance', '$E[X^2]-(E[X])^2$'], ['Binomial mean', '$np$'], ['Binomial variance', '$np(1-p)$'],
@@ -95,7 +93,7 @@ export async function handle(method: string, rawPath: string, body: any): Promis
   const m = (re: RegExp) => path.match(re)
   let r: RegExpMatchArray | null
   if (path === '/auth/login' || path === '/auth/logout') return null
-  if (path === '/modules') return { items: ['planner','practice','learn','review','mocks'].map(id => ({ id, available: true, enabled: true })) }
+  if (path === '/modules') return { items: ['planner','practice','learn','review','mocks','habits'].map(id => ({ id, available: true, enabled: true })) }
   if (path === '/onboarding/status') return { needs_setup: false }
   if (path === '/me') return { actor: 'user', today: TODAY, server_time: new Date().toISOString() }
   if (path === '/settings') { if (method === 'PATCH') Object.assign(settings, body); return settings }
@@ -160,8 +158,6 @@ export async function handle(method: string, rawPath: string, body: any): Promis
   if (path === '/checkins' && method === 'GET') return { items: checkins }
   if ((r = m(/^\/checkins\/([^/]+)$/))) { const c = { date: r[1], ...body }; const i = checkins.findIndex((x) => x.date === r![1]); if (i >= 0) checkins[i] = c; else checkins.push(c); return c }
   if (path === '/mocks') { if (method === 'POST') { const x = { id: uuid7(), ...body }; mocks.push(x); return x } return { items: mocks } }
-  if (path === '/jobs') { if (method === 'POST') { const x = { id: uuid7(), ...body }; jobs.push(x); return x } return { items: jobs } }
-  if ((r = m(/^\/jobs\/([^/]+)$/))) { const j = jobs.find((x) => x.id === r![1]); Object.assign(j, body); return j }
   if (path === '/streaks') return { study: { current: 4, longest: 9 }, gym: { current: 2, longest: 6 }, revision: { current: 0, longest: 3 }, job: { current: 5, longest: 5 } }
   if (path === '/stats/overview') return {
     days_to_exam: 123, plan_adherence: { planned_min: 2400, done_min: 1710, by_week: weeks.slice(0, 6).map((w: any, i: number) => ({ week_no: w.week_no, planned_min: 1500 + i * 120, done_min: i < 3 ? 1100 + i * 150 : 0 })) },

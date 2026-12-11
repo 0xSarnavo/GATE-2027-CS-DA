@@ -22,7 +22,7 @@ Base `/api`, JSON in/out. Dates `YYYY-MM-DD` (IST), timestamps ISO-8601 UTC. IDs
 | GET | `/healthz` (no `/api`) | | `{ok,db,version}` |
 | GET | `/me` | | `{actor,server_time,today}` |
 | GET | `/settings` | | `{key:"string value"}` (all values are strings) |
-| PATCH | `/settings` | `{key:value,...}` | settings object. Keys include exam_date, gym_start, gym_end, tz, default_study_minutes, weekday_study_minutes (390), weekend_study_minutes (300), daily_question_goal (default 30, integer 0–200; 0 disables the question goal), sleep_target_h, job_block, streak_study_min (60), new_cards_per_day (10), job_applications_target (2), job_outreach_target (2) |
+| PATCH | `/settings` | `{key:value,...}` | settings object. Keys include exam_date, gym_start, gym_end, tz, default_study_minutes, weekday_study_minutes (390), weekend_study_minutes (300), daily_question_goal (default 30, integer 0–200; 0 disables the question goal), sleep_target_h, job_block, streak_study_min (60), new_cards_per_day (10), gym-related settings |
 
 | GET | `/search` | `?q=text&limit=1..8` | `{chapters:[{id,name,parent_id}],concepts:[{topic_id,atom_id,name,snippet,topic_name}],questions:[{id,topic_id,snippet,topic_name}]}`. Case-insensitive; fewer than 2 characters returns empty groups. Results contain no answers. |
 
@@ -44,7 +44,6 @@ Day object: `{date,week_id,available_minutes|null,day_kind,note,capacity_minutes
 | POST | `/plan/tasks` | task fields (`date,title,type` required) or `{tasks:[...]}` (max 500) | task (201) or `{tasks:[...]}`. Date must be in a seeded plan week. `fixed` defaults 1 for job/gym |
 | GET/PATCH/DELETE | `/plan/tasks/{id}` | any task field | task / task / 204 (soft delete) |
 | POST | `/plan/tasks/{id}/complete` | `{done_minutes?}` | task. Sets done, upserts `study_minutes` (source `task`) for the day |
-| POST | `/plan/active-time` | `{id,date,kind:"study"\|"job",topic_id?:string,seconds:1..120}` | `{id,duplicate,study_minutes_total,job_minutes}`. `topic_id` is required for study; subject is resolved by the server. Repeating `id` is safe. Study batches aggregate to whole minutes under source `auto`; job batches remain separate. |
 | POST | `/plan/reschedule` | `{trigger:"missed"\|"rebalance", week_start?, dry_run?, today?}` | `{changes,overflow,warnings,week_notes,revision_id,dry_run}` |
 | POST | `/plan/replace` | `{from,to,tasks:[...],weeks?:[{start_date,...}],reason}` | `{revision_id,counts:{removed,added,weeks}}`. Atomically soft-deletes all `todo`/`doing` tasks in range (done/moved/skipped history kept) and inserts `tasks` (dates must be inside range) |
 | GET | `/plan/revisions` | `?limit` | `{items:[{id,at,actor,reason,diff}]}` newest first |
@@ -59,7 +58,6 @@ Automatic completion uses title counts and topic hints when a task has no `topic
 | | Path | Body | Response |
 |---|---|---|---|
 | GET | `/checkins` | `?from&to` (default last 30d) | `{items:[checkin+study_minutes_total]}` |
-| GET | `/checkins/{date}` | | `{date,checkin|null,study_minutes:[{subject_id,minutes,source}],effective_study_minutes:[{subject_id,minutes,source}],study_minutes_total,job_minutes,job_counts:{applications,outreach}}` |
 | PUT | `/checkins/{date}` | `{gym_done?,gym_minutes?,sleep_hours?,mood?,energy?,job_applications?,referrals_sent?,revision_done?,notes?,study_minutes?:{subject_id:minutes}}` | same as GET `/checkins/{date}` + `streaks`. Upsert: omitted fields keep their value. `study_minutes` writes `source:"manual"` (0 deletes the override). `gym_done` is the quick gym log; it has no minutes or task completion. |
 
 | GET | `/streaks` | | `{study,gym,revision,job:{current,longest,today_done}}` |
@@ -137,10 +135,6 @@ SM-2: grade<3 => reps 0, interval 1, lapses+1 (ease unchanged); else 1d, 6d, the
 |---|---|---|---|
 | GET/POST | `/mocks` | `?paper&from&to`; `{date,paper:CS\|DA\|GA\|sectional,year?,session?,label?,raw_score?,max_score?,attempted_marks?,accuracy_percent?,duration_min?,unfinished?,time_issue?,topics_to_revise?:[...],notes?}` | `{items}` / mock (201) |
 | GET/PATCH/DELETE | `/mocks/{id}` | | mock / mock / 204 |
-| GET/POST | `/jobs` | `?response&follow_up_before`; `{company,role?,url?,date_applied?,person_contacted?,response?,next_follow_up?,notes?}` or `{jobs:[...]}` | `{items}` / job (201) / `{jobs}` |
-| GET/PATCH/DELETE | `/jobs/{id}` | | job / job / 204 |
-| GET | `/jobs/today` | | `{date,applications,outreach,minutes}`. Applications count dated job records or an edited check-in target, whichever is higher; outreach uses the check-in counter. |
-| POST | `/jobs/outreach` | `{}` | Same as GET `/jobs/today`; increments today's outreach counter. |
 | GET | `/stats/overview` | `?from&to` (default last 30d) | `{range,study_minutes_by_subject:[{subject_id,name,minutes}],by_day,accuracy_by_topic,accuracy_by_difficulty,avg_time_by_type,error_type_counts,mock_trend:{CS:[],DA:[]},plan_adherence:{planned_min,done_min,by_week},weak_topics:[{topic_id,name,accuracy,attempts,open_mistakes,score}],days_to_exam,syllabus_coverage:{cs,da:{total,started,done,pct}},streaks,heatmap:[{date,study_minutes,gym,revision,job}]}` (heatmap = last 112 days) |
 
 ## Learn and Test additions (migration 0005, all additive)

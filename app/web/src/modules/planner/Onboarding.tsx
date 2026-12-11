@@ -20,7 +20,7 @@ export default function Onboarding({ done }: { done: () => void }) {
   const [weekendHours, setWeekend] = useState(5)
   const [blocks, setBlocks] = useState<Block[]>([])
   const [breaks, setBreaks] = useState<{start:string;end:string}[]>([])
-  const [selected, setSelected] = useState<string[]>(modules.filter(m => m.enabled && m.id !== 'jobs').map(m => m.id))
+  const [selected, setSelected] = useState<string[]>(modules.filter(m => m.enabled).map(m => m.id))
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   const submit = async () => {
     setBusy(true); setError('')

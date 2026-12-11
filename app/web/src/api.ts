@@ -306,11 +306,6 @@ export const getCheckins = async (from: string, to: string) => arr<any>(await ge
 export const putCheckin = (date: string, body: object) => write('PUT', `/checkins/${date}`, body)
 export const getMocks = async () => arr<any>(await get('/mocks?limit=500'))
 export const addMock = (m: object) => write('POST', '/mocks', m)
-export const getJobs = async () => arr<any>(await get('/jobs?limit=500'))
-export const addJob = (j: object) => write('POST', '/jobs', j)
-export const patchJob = (id: string, p: object) => write('PATCH', `/jobs/${id}`, p)
-export const getJobToday = () => get<{ date: string; applications: number; outreach: number; minutes: number }>('/jobs/today')
-export const logOutreach = () => write('POST', '/jobs/outreach', {})
 
 // ---------- stats / export ----------
 export const getStats = () => get('/stats/overview')
