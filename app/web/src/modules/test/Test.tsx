@@ -47,12 +47,12 @@ function TestHome({ query }: { query: URLSearchParams }) {
   const nPapers = paperChoices.length
   return (
     <>
-      <Header title="Test" sub="Timed tests with real GATE marking." />
+      <Header title="Test" sub="Real papers, real marking." />
       <main class="page">
         <div class="bigtiles">
-          <button class="bigtile primary" onClick={() => setSheet('quick')}><span class="bt-ic"><Icon.bolt size={28} /></span><span class="bt-t"><b>Quick test</b><small>5 to 65 questions, timed, from the chapters you choose.</small></span><Icon.chev size={20} /></button>
-          <button class="bigtile" onClick={() => setSheet('paper')}><span class="bt-ic"><Icon.clock size={28} /></span><span class="bt-t"><b>Past paper</b><small>A real GATE paper: same questions, same order, 3 hours.</small></span><Icon.chev size={20} /></button>
-          <button class="bigtile" onClick={() => setSheet('mock')}><span class="bt-ic"><Icon.trophy size={28} /></span><span class="bt-t"><b>Full mock</b><small>65 questions picked like the real exam, 3 hours.</small></span><Icon.chev size={20} /></button>
+          <button class="bigtile primary" onClick={() => setSheet('quick')}><span class="bt-ic"><Icon.bolt size={28} /></span><span class="bt-t"><b>Quick test</b><small>5–65 questions, timed.</small></span><Icon.chev size={20} /></button>
+          <button class="bigtile" onClick={() => setSheet('paper')}><span class="bt-ic"><Icon.clock size={28} /></span><span class="bt-t"><b>Past paper</b><small>A real paper, in order, 3 hours.</small></span><Icon.chev size={20} /></button>
+          <button class="bigtile" onClick={() => setSheet('mock')}><span class="bt-ic"><Icon.trophy size={28} /></span><span class="bt-t"><b>Full mock</b><small>65 questions like the real exam.</small></span><Icon.chev size={20} /></button>
         </div>
         {done.length > 0 && (
           <section aria-label="Recent results">
@@ -83,7 +83,7 @@ function TestHome({ query }: { query: URLSearchParams }) {
       )}
       {sheet === 'paper' && (
         <Sheet title="Choose a past paper" onClose={() => setSheet(null)}>
-          {papers.loading ? <Loading /> : nPapers === 0 ? <Empty art="empty" title="No full papers yet">Papers appear here once a year has its complete question set.</Empty> : (
+          {papers.loading ? <Loading /> : nPapers === 0 ? <Empty art="empty" title="No papers yet" /> : (
             <ul class="list">
               {(!query.get('paper') || query.get('paper') === 'CS') && paperChoices.some((p: any) => p.paper === 'CS') && (
                 <li><button class="lrow" disabled={!!busy} onClick={() => run('pall', () => begin('pyq', { paper: 'CS' }))}>
@@ -99,7 +99,7 @@ function TestHome({ query }: { query: URLSearchParams }) {
       )}
       {sheet === 'mock' && (
         <Sheet title="Full mock" onClose={() => setSheet(null)}>
-          <p class="muted">65 questions (10 General Aptitude and 55 from your subject), picked by how often GATE asks each topic. You get 3 hours, a question list, mark for review and a calculator.</p>
+          <p class="muted">10 aptitude + 55 subject questions, weighted like the real exam. 3 hours, calculator included.</p>
           <div class="two">
             {(!query.get('paper') || query.get('paper') === 'CS') && <button class="btn primary" disabled={!!busy} onClick={() => run('mockCS', () => begin('mock', { paper: 'CS' }))}>{busy === 'mockCS' ? '...' : 'Computer Science'}</button>}
           </div>

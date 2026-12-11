@@ -7,7 +7,7 @@ import { cx, mmss } from '../../util'
 import { go, back, useLayer } from '../../router'
 import { gradeLocal, prettyAnswer, sortedKeys, answerKeys } from '../../grade'
 import { Md, Layered } from '../../md'
-import { nextAfter, queuePos, getSession, inSession, recordResult, startSession, xpFor } from '../../queue'
+import { nextAfter, queuePos, getSession, inSession, recordResult, startSession, xpFor, xpTotal, levelOf } from '../../queue'
 import { qLabel, qTitle, typeName } from './Practice'
 import { LEVELS } from './path'
 import { DoubtButton } from '../insights/DoubtButton'
@@ -269,13 +269,16 @@ function SessionSummary() {
   const time = rs.reduce((n, r) => n + r.timeS, 0)
   const xp = rs.reduce((n, r) => n + xpFor(r), 0)
   const great = acc >= 60
+  const lvNow = levelOf(xpTotal()), lvBefore = levelOf(xpTotal() - xp)
+  const leveledUp = lvNow > lvBefore
+  if (leveledUp) setTimeout(() => toast(`Level up! You are now level ${lvNow}`), 600)
   return (
     <>
       <Header title="Session complete" menu={false} />
       <main class="page summary">
         <Confetti fire={great} />
         <Art kind={great ? 'trophy' : 'target'} />
-        <div><h1>{acc === 100 ? 'Perfect run!' : great ? 'Nicely done!' : 'Good effort. Keep at it.'}</h1><p class="muted"><Md text={s.label}/> {rs.length} question{rs.length === 1 ? '' : 's'}</p></div>
+        <div><h1>{acc === 100 ? 'Perfect run!' : great ? 'Nicely done!' : 'Good effort. Keep at it.'}{leveledUp && <span class="tag lvl"> Level {lvNow}</span>}</h1><p class="muted"><Md text={s.label}/> {rs.length} question{rs.length === 1 ? '' : 's'}</p></div>
         <div class="sum-stats">
           <div class="sum-stat s-gold"><small>Points earned</small><b><Icon.bolt size={22} />{xp}</b></div>
           <div class="sum-stat s-green"><small>Accuracy</small><b>{acc}%</b></div>

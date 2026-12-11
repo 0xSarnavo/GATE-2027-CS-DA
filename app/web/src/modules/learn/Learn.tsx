@@ -82,7 +82,7 @@ function LearnHome() {
   const next = sn ? { topic: sn.topic_id as string, atom: sn.atom_id as string, name: sn.atom_name as string, where: sn.topic_name as string } : first ? { topic: first.topic_id, atom: first.atom_id, name: first.name, where: d.topics.data?.find((t) => t.id === first.topic_id)?.name ?? '' } : null
   return (
     <>
-      <Header title="Learn" sub="Read a concept, then try a question." />
+      <Header title="Learn" sub="Concept, then a question." />
       <main class="page">
         {next && <ContinueCard eyebrow="Up next" title={next.name} line={next.where} cta="Start concept" onGo={() => go(`learn/${next.topic}/${next.atom}`)} />}
         {foundations.length > 0 && <section class="foundation-overview" aria-label="Foundations">

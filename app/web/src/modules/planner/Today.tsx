@@ -4,7 +4,7 @@ import { getToday, getSettings, setCapacity, getCheckin, putCheckin, getMastery,
 import { Header, Loading, useLoad, Sheet, Field, Stepper, Empty, Icon, toast, Confetti, Art } from '../../ui'
 import { cx, dayDiff, fmtDate, fmtMin, today as todayFn } from '../../util'
 import { go } from '../../router'
-import { xpToday, onXp } from '../../queue'
+import { xpToday, onXp, xpTotal, levelOf } from '../../queue'
 import { groupTasks, plannedMin, studyTasks, TaskRow, useTaskActions, pickFocus, TYPE_LABEL, startTask, isGymTask } from '../../tasks'
 import { begin } from '../test/Test'
 import type { Task, Today as TodayT } from '../../types'
@@ -23,7 +23,7 @@ function StatLine({ streak, done, cards, review }: { streak: number; done: boole
   return (
     <p class="statline" aria-label="Your progress">
       {streak > 0 && <button onClick={() => go('stats')} aria-label={`${streak} day study streak${done ? ', done today' : ''}`}><Icon.flame size={16} />{streak}-day streak</button>}
-      {xp > 0 && <button onClick={() => go('stats')} aria-label={`${xp} points earned today`}><Icon.bolt size={16} />{xp} points</button>}
+      <button onClick={() => go('stats')} aria-label={`Level ${levelOf(xpTotal())}, ${xp} points today`}><Icon.bolt size={16} />{xp > 0 ? `${xp} pts · ` : ''}Lv {levelOf(xpTotal())}</button>
       {review && cards > 0 && <button onClick={() => go('cards/review')} aria-label={`${cards} flashcards due`}><Icon.gem size={16} />{cards} cards due</button>}
     </p>
   )
@@ -110,7 +110,7 @@ export default function Today({ query }: { query?: URLSearchParams }) {
               </div>
             </section>
           ) : tasks.some(t => !isGymTask(t)) ? (
-            <section class="focus rest"><Art kind="trophy" /><div class="eyebrow"><i aria-hidden="true" />Done for today</div><h2>Everything planned is ticked off.</h2><div class="meta"><span>Rest, or pick something from Suggested for you.</span></div></section>
+            <section class="focus rest"><Art kind="trophy" /><div class="eyebrow"><i aria-hidden="true" />Done for today</div><h2>Everything planned is ticked off.</h2><div class="meta"><span>Rest, or try a suggestion.</span></div></section>
           ) : null}
           <section class="goal-card" aria-label="Daily goal">
             <GoalRings minutes={done} minuteGoal={planned} questions={questionsDone} questionGoal={questionGoal} />

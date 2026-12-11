@@ -19,8 +19,14 @@ export const xpFor = (r: { correct: boolean; hint: boolean }) => (r.correct ? 10
 export function xpToday(): number {
   try { const v = JSON.parse(localStorage.getItem(XK) || '{}'); return v.date === today() ? +v.xp || 0 : 0 } catch { return 0 }
 }
+const XT = 'gate.xp.total'
+export function xpTotal(): number { try { return Number(localStorage.getItem(XT)) || 0 } catch { return 0 } }
+/** Level curve: level = floor(sqrt(xp/50)) + 1; next level at 50*level^2 xp. */
+export const levelOf = (xp: number) => Math.floor(Math.sqrt(Math.max(0, xp) / 50)) + 1
+export const levelProgress = (xp: number) => { const lv = levelOf(xp); const lo = 50 * (lv - 1) ** 2, hi = 50 * lv ** 2; return (xp - lo) / (hi - lo) }
 export function addXp(n: number) {
   try { localStorage.setItem(XK, JSON.stringify({ date: today(), xp: xpToday() + n })) } catch { /* private mode */ }
+  try { localStorage.setItem(XT, String(xpTotal() + n)) } catch { /* private mode */ }
   xpSubs.forEach((f) => f())
 }
 const xpSubs = new Set<() => void>()

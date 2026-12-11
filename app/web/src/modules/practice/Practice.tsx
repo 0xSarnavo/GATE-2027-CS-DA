@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'preact/hooks'
 import { useModules } from '../index'
 import { getTopics, getBank, getAttempts, getMistakes, getBlueprint, getBookmarks, getMastery } from '../../api'
-import { Header, Loading, useLoad, Seg, Bar, Icon, Empty, Sheet, Field, SubjIcon, SCOPE_NAME } from '../../ui'
+import { Header, Loading, useLoad, Seg, Bar, Icon, Empty, Sheet, Field, SubjIcon, SCOPE_NAME, Art } from '../../ui'
 import { cx, shuffle } from '../../util'
 import { usePrefs, setPrefs } from '../../store'
 import { go } from '../../router'
@@ -87,8 +87,15 @@ export function Practice() {
 
   return (
     <>
-      <Header title="Practice" sub="Pick a chapter and practise in short sets." />
+      <Header title="Practice" sub="Short sets, real questions." />
       <main class="page">
+        {!pick && !topics.loading && (
+          <section class="card hero" aria-label="Get started">
+            <Art kind="target" />
+            <h2>Start with any subject</h2>
+            <p class="muted">Short sets first, then past papers.</p>
+          </section>
+        )}
         {pick && pn && pa && (
           <section class="card cont" aria-label="Continue practising">
             <small>{pa.done > 0 ? 'Continue where you left off' : 'Start here'}</small>
@@ -117,7 +124,7 @@ export function Practice() {
             </ul>
           </section>
         ))}
-        {!topics.loading && roots.length === 0 && <Empty art="empty" title="No topics here">There are no practice topics yet.</Empty>}
+        {!topics.loading && roots.length === 0 && <Empty art="empty" title="No topics yet" />}
         <div class="more-links">
           <button class="btn sm" onClick={() => go('browse?by=subject')}>Browse by subject</button>
           <button class="btn sm" onClick={() => go('browse?by=year')}>Browse by year</button>
@@ -157,7 +164,7 @@ export function Browse({ query }: { query: URLSearchParams }) {
 
   return (
     <>
-      <Header title="Browse questions" onBack={() => go('practice')} sub="Every question, grouped two ways." />
+      <Header title="Browse questions" onBack={() => go('practice')} sub="All questions, two ways." />
       <main class="page">
         <Seg<'subject' | 'year'> value={by} onChange={(v) => { setBy(v); setOpenYear(null); setPaper(null) }} options={[['subject', 'By subject'], ['year', 'By year']]} />
         {by === 'subject' ? (
@@ -316,7 +323,7 @@ export function TopicPage({ id, query }: { id: string; query?: URLSearchParams }
 
   return (
     <>
-      <Header title={topic?.name ?? 'Topic'} onBack={() => go(parent ? 'practice/' + parent.id : 'practice')} sub="Work up from basics to past papers." />
+      <Header title={topic?.name ?? 'Topic'} onBack={() => go(parent ? 'practice/' + parent.id : 'practice')} sub="Basics → past papers." />
       <main class={'page topic u-' + scope}>
         <section class="psum" aria-label="Chapter progress">
           <div class="ucard-s"><Bar pct={pctDone} label="Solved" /><small>{inScope.filter(solved).length} of {inScope.length} solved</small></div>
@@ -338,11 +345,11 @@ export function TopicPage({ id, query }: { id: string; query?: URLSearchParams }
         <Seg<Mode> value={modeSel} onChange={setMode} options={[['path', 'Path'], ['examples', '3 examples'], ['free', 'All questions'], ['mistakes', 'Mistakes']]} />
 
         {loading ? <Loading error={error} retry={reload} /> : modeSel === 'path' ? (
-          inScope.length === 0 ? <Empty art="empty" title="No questions here yet">Nothing has been added for this scope. Try the whole chapter.</Empty>
+          inScope.length === 0 ? <Empty art="empty" title="No questions here yet">Nothing here yet.</Empty>
             : <PathView nodes={nodes} color={'u-' + scope} onOpen={openNode} />
         ) : modeSel === 'examples' ? (
           <>
-            <small class="muted">3 worked questions, easy → hard. Each opens with its full EL5 solution, formula and trap.</small>
+            <small class="muted">3 worked questions, easy → hard, each with formula + solution.</small>
             <ul class="qlist card">
               {examples.map((q, i) => <li class="lrow" style="list-style:none"><button class="lrow" style="width:100%" onClick={() => open(q, examples)}>
                 <span><b>{['Easy', 'Medium', 'Hard'][i]}</b> <span class="tag">Level {q.level}</span><small class="concept-line">{typeName(q.type)} · {q.marks} mark{q.marks === 1 ? '' : 's'} · has solution</small></span><Icon.chev size={18} />
@@ -360,7 +367,7 @@ export function TopicPage({ id, query }: { id: string; query?: URLSearchParams }
               </span>
             </div>
             <ul class="qlist card">{list.map((q) => <QRow q={q} a={att?.get(q.id)} onOpen={() => open(q, list)} />)}</ul>
-            {list.length === 0 && <Empty art="empty" title={inScope.length ? 'No matches' : 'No questions yet'}>{inScope.length ? (modeSel === 'mistakes' ? 'Questions you get wrong will collect here for revision.' : 'Open Filters and loosen one to see more.') : 'Nothing has been added to this topic yet.'}</Empty>}
+            {list.length === 0 && <Empty art="empty" title={inScope.length ? 'No matches' : 'No questions yet'}>{inScope.length ? (modeSel === 'mistakes' ? 'Wrong answers collect here.' : 'Loosen a filter to see more.') : 'Nothing here yet.'}</Empty>}
           </>
         )}
 
