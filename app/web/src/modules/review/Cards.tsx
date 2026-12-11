@@ -53,8 +53,6 @@ function Home() {
           ) : <Empty art="cards" title="No cards yet">Add your first card, or ask Claude to generate a deck.</Empty>}
         </section>
         <div class="more-links">
-          <button class="btn sm" onClick={() => go('cards/game/pairs')}>Game: match pairs</button>
-          <button class="btn sm" onClick={() => go('cards/game/recall')}>Game: timed recall</button>
           {insightsOn && <button class="btn sm" onClick={() => go('insights')}>Doubts</button>}
         </div>
       </main>
@@ -71,7 +69,6 @@ function Deck({ topic }: { topic: string }) {
     <>
       <Header title={name} onBack={() => go('cards')} sub="Tap a card to see its answer." right={<button class="icon-btn" aria-label="Add card" onClick={() => go('cards/add?topic=' + topic)}><Icon.plus /></button>} />
       <main class="page">
-        {topic !== 'none' && <div class="more-links"><button class="btn sm" onClick={() => go('cards/game/pairs?topic=' + topic)}>Game: match pairs</button><button class="btn sm" onClick={() => go('cards/game/recall?topic=' + topic)}>Game: timed recall</button></div>}
         {cards.loading ? <Loading error={cards.error} retry={cards.reload} /> : (
           <ul class="list card">{(cards.data ?? []).map((c) => (
             <li><button class="lrow col" onClick={() => setOpen(open === c.id ? null : c.id)} aria-expanded={open === c.id}>

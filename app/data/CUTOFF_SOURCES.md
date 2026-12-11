@@ -8,7 +8,7 @@ Data saved in `cutoffs.json` (same folder). Nothing outside this folder was chan
 | # | URL | What it provided |
 |---|-----|------------------|
 | 1 | https://gate2024.iisc.ac.in/cut-off-marks/ (official, IISc — GATE 2024 organising institute) | 2024 qualifying marks CS: GEN 27.6 / OBC-NCL·EWS 24.8 / SC·ST·PwD 18.4; DA: 37.1 / 33.3 / 24.7. Also registered/appeared: CS 152652/123967, DA 52493/39210. |
-| 2 | https://gate2025.iitr.ac.in/cut-off-marks.html (official, IIT Roorkee — GATE 2025) | 2025 qualifying marks CS: 29.2 / 26.2 / 19.4; DA: 29.0 / 26.1 / 19.3. Also registered/appeared: CS 207851/170825, DA 75854/57054. |
+| 2 | https://official site/cut-off-marks.html (official, IIT Roorkee — GATE 2025) | 2025 qualifying marks CS: 29.2 / 26.2 / 19.4; DA: 29.0 / 26.1 / 19.3. Also registered/appeared: CS 207851/170825, DA 75854/57054. |
 | 3 | https://gate2026.iitg.ac.in/cut-off.html (official, IIT Guwahati — GATE 2026) | 2026 qualifying marks CS: 30 / 27 / 20; DA: 26.4 / 23.7 / 17.5. Also registered/appeared: CS 259922/211020, DA 91764/69242. |
 
 ## 2. Official AIR-1 topper marks/scores
@@ -16,7 +16,7 @@ Data saved in `cutoffs.json` (same folder). Nothing outside this folder was chan
 | # | URL | What it provided |
 |---|-----|------------------|
 | 4 | https://gate2024.iisc.ac.in/all-india-rank/ (official) | 2024 AIR-1: CS — Piyush Kumar, 90/100, score 1000; DA — Ayyagari Sathya Sai Srikar, 90/100, score 1000. |
-| 5 | https://gate2025.iitr.ac.in/all-india-rank.html (official) | 2025 AIR-1: CS — Rahul Kumar Singh, 100/100, score 1000; DA — Sadineni Nikhil Chowdary, 96.33/100, score 1000. |
+| 5 | https://official site/all-india-rank.html (official) | 2025 AIR-1: CS — Rahul Kumar Singh, 100/100, score 1000; DA — Sadineni Nikhil Chowdary, 96.33/100, score 1000. |
 | 6 | https://gate2026.iitg.ac.in/all-india-rank.html (official) | 2026 AIR-1: CS — Maninder, 92.57 (normalised)/100, score 1000; DA — Yashwanth M S, 90/100, score 1000. |
 
 ## 3. Official statistical reports (qualified counts)
@@ -24,7 +24,7 @@ Data saved in `cutoffs.json` (same folder). Nothing outside this folder was chan
 | # | URL | What it provided |
 |---|-----|------------------|
 | 7 | https://gate2024.iisc.ac.in/wp-content/uploads/2026/04/GATE2024StatisticalAndPerformanceReportWebVersion.pdf (official) | 2024 qualified: CS 21949, DA 8377. Cross-checks topper marks (CS 90, DA 90) and appeared counts. |
-| 8 | https://gate2025.iitr.ac.in/doc/download/GATE2025StatisticalAndPerformanceReportWebVersion.pdf (official) | 2025 qualified: CS 27518, DA 11007. |
+| 8 | https://official site/doc/download/GATE2025StatisticalAndPerformanceReportWebVersion.pdf (official) | 2025 qualified: CS 27518, DA 11007. |
 | 9 | https://gate2026.iitg.ac.in/doc/report/GATE%202026%20Statistical%20And%20Performance%20Report%20Web%20Version.pdf (official) | 2026 qualified: CS 40661, DA 12849. |
 
 ## 4. Programme admission cutoffs (official institute sources)
@@ -36,7 +36,7 @@ Data saved in `cutoffs.json` (same folder). Nothing outside this folder was chan
 | 12 | https://ai.iith.ac.in/mtech-admission/index.html (official, IITH Dept. of AI admissions page; page mentions COAP 2025 cycle) | IITH MTech AI RA-mode GATE-score shortlist cutoffs: UR 640, OBC 576, SC/ST 544. TA mode via COAP (GATE score) described separately. |
 | 13 | https://iith.ac.in/assets/files/others/COAP-Round-wise-GATE-data.pdf (official, IIT Hyderabad COAP round-wise GATE data; PDF does not state the admission year) | AI row Round 1: GN 905–948, OBC-NCL 897–897, EWS 880–880, SC 842–842, ST 629–629 (later rounds fall, e.g. R2 GN 856–893). Recorded with `year: null` — year not stated, do not treat as a specific year. |
 | 14 | https://academic.iitg.ac.in/acad/Notice/COAP_IITG_2025.pdf (official, IIT Guwahati COAP 2025 lowest-GATE-score list) | 2025 MTech Data Science (M6101): OPEN 806, OBC-NCL 718, GEN-EWS 744, SC 559, ST 453. |
-| 15 | https://iitr.ac.in/Academics/static/Admission/PG/M.Tech/2025/Normalized_GATE_marks_of_Last_offered_candidate_in_2025.pdf (official, IIT Roorkee 2025 last-offered lists) | 2025 closing **normalised GATE marks out of 100** (not GATE score): MTech Data Science (main group incl. DA) GEN 68.25; MTech AI (main group CS/EC/EE) GEN 68.25; other-group incl. DA GEN 78.67. Full category values in `cutoffs.json` notes. |
+| 15 | https://official site/Academics/static/Admission/PG/M.Tech/2025/Normalized_GATE_marks_of_Last_offered_candidate_in_2025.pdf (official, IIT Roorkee 2025 last-offered lists) | 2025 closing **normalised GATE marks out of 100** (not GATE score): MTech Data Science (main group incl. DA) GEN 68.25; MTech AI (main group CS/EC/EE) GEN 68.25; other-group incl. DA GEN 78.67. Full category values in `cutoffs.json` notes. |
 | 16 | https://gateoffice.iitkgp.ac.in/jmp/d/docs/JMP2025_cutoff.pdf (official, IIT Kharagpur JMP 2025 GATE Score Cut-off) | 2025 MTech AI row: GEN 764, EWS 747, OBC 708, SC 589, ST 436. Programme accepts DA/CS/EC/EE. |
 
 ## 5. Third-party / unofficial sources (marked `"note": "unofficial"` in `cutoffs.json`)

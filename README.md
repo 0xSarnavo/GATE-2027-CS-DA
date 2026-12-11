@@ -43,5 +43,9 @@ The `app_data` Docker volume holds the database and built-in backups. `docker co
 - `06-ADMISSIONS.md` — DA-accepting IIT/IISc programmes
 - `07-JOB-HUNT.md` — a small daily applications and referral routine
 - `papers/` and `syllabi/` — official downloaded PDFs where available
+- `papers-html/` — ready-to-open mock-test pages: one per paper (65 Q / 100 marks / 3 h), all-years, and subject-grouped; `index.html` is the entry point
+- `app/` — the self-hostable study app (PWA): planner, learn, practice (subject-wise + year-wise browse, timer on/off, worked examples with solutions), timed tests (past papers + mocks), review
+- `app/tools/` — paper-extraction pipeline, duplicate finder, external question-bank fetcher (credentials via env only)
+- `reports/` — analysis reports (e.g. CS duplicate-question scan)
 
 Official home: https://gate2027.iitm.ac.in/

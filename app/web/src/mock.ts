@@ -2,6 +2,7 @@
 import plan from '../../profiles/owner/plan.json'
 import topicsSeed from '../../seed/topics.json'
 import { addDays, uuid7 } from './util'
+import { gradeLocal } from './grade'
 
 const files = import.meta.glob('../../data/questions/20*.json') as Record<string, () => Promise<{ default: any[] }>>
 const ladders = import.meta.glob('../../data/ladders/*.json') as Record<string, () => Promise<{ default: any }>>
@@ -47,6 +48,30 @@ async function loadQs() {
     }
     return o
   })
+  // ladder (generated) questions, same shape the real importer produces (source 'generated')
+  for (const load of Object.values(ladders)) {
+    const d = (await load()).default
+    const tid = d?.topic_id
+    if (!tid || !topics.some((t) => t.id === tid)) continue
+    for (const g of d.ladder ?? []) {
+      questions.push({
+        id: g.id, source: 'generated', paper: 'CS', exam_year: null, year: null, session: null, q_no: null,
+        section: 'subject', topic_id: tid, q_type: g.type ?? 'MCQ', type: g.type ?? 'MCQ', marks: g.marks ?? 1,
+        text: g.stem ?? '', stem: g.stem ?? '', options: (g.options ?? []).map((o: any) => typeof o === 'string' ? o : o.text),
+        answer: g.answer, level: g.level, order_in_topic: g.order_in_topic, atoms: g.atoms ?? [],
+        hints: g.hints ?? [], solution: g.solution, solution_full: g.solution_full,
+        quick_method: g.quick_method, quick_method_full: g.quick_method_full,
+        explanation: g.explanation, explanation_full: g.explanation_full,
+        trap_note: g.trap_note, trap_note_full: g.trap_note_full,
+        difficulty: 1 + ((g.level ?? 1) % 5), image: null, needs_review: false,
+      })
+    }
+    // pyq enrichment: attach solutions to official questions by id
+    for (const e of d.pyq_enrichment ?? []) {
+      const q = questions.find((x) => x.id === e.id && x.source === 'official')
+      if (q) Object.assign(q, { solution: e.solution, quick_method: e.quick_method, explanation: e.explanation, trap_note: e.trap_note, hints: e.hints ?? [], difficulty: e.difficulty ?? q.difficulty })
+    }
+  }
   return questions
 }
 const attempts: any[] = []
@@ -70,7 +95,7 @@ export async function handle(method: string, rawPath: string, body: any): Promis
   const m = (re: RegExp) => path.match(re)
   let r: RegExpMatchArray | null
   if (path === '/auth/login' || path === '/auth/logout') return null
-  if (path === '/modules') return { items: ['planner','practice','learn','review','mocks','habits','jobs'].map(id => ({ id, available: true, enabled: true })) }
+  if (path === '/modules') return { items: ['planner','practice','learn','review','mocks'].map(id => ({ id, available: true, enabled: true })) }
   if (path === '/onboarding/status') return { needs_setup: false }
   if (path === '/me') return { actor: 'user', today: TODAY, server_time: new Date().toISOString() }
   if (path === '/settings') { if (method === 'PATCH') Object.assign(settings, body); return settings }
@@ -142,6 +167,79 @@ export async function handle(method: string, rawPath: string, body: any): Promis
     days_to_exam: 123, plan_adherence: { planned_min: 2400, done_min: 1710, by_week: weeks.slice(0, 6).map((w: any, i: number) => ({ week_no: w.week_no, planned_min: 1500 + i * 120, done_min: i < 3 ? 1100 + i * 150 : 0 })) },
     accuracy_by_topic: [{ topic_id: 'prob', attempts: 12, correct: 5 }, { topic_id: 'la', attempts: 8, correct: 6 }, { topic_id: 'algo', attempts: 5, correct: 4 }],
     mock_trend: { CS: [{ score: 38 }, { score: 44 }], DA: [{ score: 46 }] },
+  }
+  // ---- timed tests (mock of server/modules/practice/tests.ts) ----
+  const normAns = (a: any): string => {
+    if (a == null) return ''
+    if (a === 'MTA') return 'MTA'
+    if (Array.isArray(a)) return a.join(',')
+    if (typeof a === 'object' && a.ranges) return a.ranges.map(([lo, hi]: number[]) => `${lo}..${hi}`).join('|')
+    return String(a)
+  }
+  const publicMockQ = (q: any) => { const { answer, ...rest } = q; return { ...rest, answer: '' } }
+  const testSessions: any[] = (globalThis as any).__mockTestSessions ?? ((globalThis as any).__mockTestSessions = [])
+  if (path === '/tests/papers') {
+    const qs2 = await loadQs()
+    const g = new Map<string, any>()
+    for (const q of qs2) { const k = `${q.exam_year}|${q.paper}|${q.session ?? q.paper}`; if (!g.has(k)) g.set(k, { year: q.exam_year, paper: q.paper, session: q.session ?? q.paper, n: 0 }); g.get(k).n++ }
+    return { items: [...g.values()].filter((x) => x.n >= 20).sort((a, b) => b.year - a.year || a.paper.localeCompare(b.paper) || String(a.session).localeCompare(String(b.session))) }
+  }
+  if (path === '/tests/weak') return { items: [] }
+  if (path === '/tests' && method === 'GET') return { items: testSessions.map((s) => ({ id: s.id, kind: s.kind, scope: s.scope, started_at: s.started_at, submitted_at: s.submitted_at, allowed_s: s.allowed_s, duration_s: s.duration_s, score: s.score, max_score: s.max_score, mock_id: s.mock_id })) }
+  if (path === '/tests' && method === 'POST') {
+    const qs2 = await loadQs()
+    const kind = body?.kind, scope = body?.scope ?? {}, count = Number(body?.count ?? 10)
+    const pick = (arr: any[], n: number) => arr.map((x) => [Math.random(), x] as const).sort((a, b) => a[0] - b[0]).slice(0, n).map(([, x]) => x)
+    let qs: any[], allowed: number
+    if (kind === 'pyq') {
+      qs = qs2.filter((q) => (scope.year == null || q.exam_year === Number(scope.year)) && (!scope.paper || q.paper === scope.paper) && (!scope.session || q.session === scope.session))
+        .sort((a, b) => (a.exam_year - b.exam_year) || ((a.q_no ?? 0) - (b.q_no ?? 0)))
+      const np = new Set(qs.map((q) => `${q.exam_year}|${q.session ?? q.paper}`)).size
+      allowed = 10800 * Math.max(1, np)
+    } else if (kind === 'mock') {
+      const ga = qs2.filter((q) => q.section === 'GA'), sub = qs2.filter((q) => q.section !== 'GA' && (!scope.paper || q.paper === scope.paper))
+      qs = [...pick(ga, Math.min(10, ga.length)), ...pick(sub, 55)]
+      allowed = 10800
+    } else {
+      let pool = qs2
+      const tid2 = scope.topic_id ?? scope.subject
+      if (tid2) { const t = topics.find((x) => x.id === tid2); if (t) pool = qs2.filter((q) => q.topic_id === t.id || q.topic_id === tid2) }
+      const n = kind === 'topic' ? 10 : count
+      qs = pick(pool, Math.min(n, pool.length))
+      allowed = qs.reduce((s, q) => s + (q.marks >= 2 ? 180 : 90), 0)
+    }
+    const s = { id: 'ts' + uuid7(), kind, scope, started_at: new Date().toISOString(), submitted_at: null, allowed_s: allowed, duration_s: null, score: null, max_score: qs.reduce((n, q) => n + q.marks, 0), mock_id: null, result: null, questions: qs }
+    testSessions.unshift(s)
+    return { id: s.id, kind, scope, allowed_s: allowed, max_score: s.max_score, short: kind === 'mock' && qs.length < 65, questions: qs.map(publicMockQ) }
+  }
+  if ((r = m(/^\/tests\/([^/]+)\/submit$/)) && method === 'POST') {
+    const s = testSessions.find((x) => x.id === r![1]); if (!s) return null
+    const per = s.questions.map((q: any, i: number) => {
+      const a = (body?.answers ?? []).find((x: any) => x.question_id === q.id)
+      const given = a?.given_answer ?? null
+      const key = normAns(q.answer)
+      const attempted = given != null && String(given).trim() !== ''
+      let correct: boolean | null = null, awarded = 0
+      if (key.toUpperCase() === 'MTA') { correct = true; awarded = q.marks }
+      else if (!attempted) { correct = null }
+      else if (gradeLocal({ ...q, type: q.q_type ?? q.type, answer: key } as any, String(given))) { correct = true; awarded = q.marks }
+      else awarded = (q.q_type ?? q.type) === 'MCQ' ? -(q.marks >= 2 ? 2 / 3 : 1 / 3) : 0
+      return { question_id: q.id, pos: i + 1, topic_id: q.topic_id, marks: q.marks, type: q.q_type ?? q.type, given_answer: given, correct, marks_awarded: awarded, time_s: Number(a?.time_s) || 0, correct_answer: key, marked: !!a?.marked }
+    })
+    const attempted = per.filter((p: any) => p.correct !== null).length
+    const correct = per.filter((p: any) => p.correct === true).length
+    const score = Math.round(per.reduce((n: number, p: any) => n + p.marks_awarded, 0) * 100) / 100
+    s.submitted_at = new Date().toISOString(); s.duration_s = Number(body?.duration_s) || 0; s.score = score
+    s.result = { id: s.id, kind: s.kind, score, max_score: s.max_score, attempted, correct, wrong: attempted - correct, unattempted: per.length - attempted, accuracy: attempted ? correct / attempted : 0, duration_s: s.duration_s, allowed_s: s.allowed_s, by_subject: [], by_chapter: [], weak: [], per_question: per }
+    return s.result
+  }
+  if ((r = m(/^\/tests\/([^/]+)$/))) {
+    const s = testSessions.find((x) => x.id === r![1]); if (!s) return null
+    return { id: s.id, kind: s.kind, scope: s.scope, started_at: s.started_at, submitted_at: s.submitted_at, allowed_s: s.allowed_s, duration_s: s.duration_s, score: s.score, max_score: s.max_score, result: s.result, questions: s.questions.map(publicMockQ) }
+  }
+  if (path.startsWith('/strategy/')) {
+    const s = testSessions.find((x) => x.id === path.split('/')[2])
+    return { session_id: path.split('/')[2], median_time_s: 60, per_question: [], slowest: [], skip_candidates: [], negative_marks_lost: 0, guess_accuracy: null, guesses: 0, suggested_attempt_order: ['GA', '1-mark', '2-mark'], sections: (s?.result?.per_question ?? []).length ? ['GA', '1-mark', '2-mark'].map((name) => ({ name, questions: 0, time_s: 0, marks: 0, max_marks: 0 })) : [] }
   }
   if (path === '/export') return { exported_at: new Date().toISOString(), mock: true }
   console.warn('mock: unhandled', method, rawPath); return null

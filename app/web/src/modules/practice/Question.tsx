@@ -99,7 +99,7 @@ export function QuestionView({ q, onNext, onExit, onResult, nextLabel = 'Continu
         {pos ? <Bar pct={(pos[0] - 1 + (revealed ? 1 : 0)) / pos[1]} label={`Question ${pos[0]} of ${pos[1]}`} /> : <span class="grow" />}
         <div class="qmeta-r">
           <button class={cx('icon-btn star', starred && 'on')} aria-pressed={starred} aria-label={starred ? 'Remove bookmark' : 'Bookmark this question'} onClick={toggleStar}>{starred ? <Icon.starFill /> : <Icon.star />}</button>
-          <span class={cx('timer', revealed && 'stop')} role="timer" aria-label={`Elapsed time ${mmss(elapsed)}`}>{mmss(elapsed)}</span>
+          {prefs.timed && <span class={cx('timer', revealed && 'stop')} role="timer" aria-label={`Elapsed time ${mmss(elapsed)}`}>{mmss(elapsed)}</span>}
         </div>
       </div>
       <main class={cx('page q', revealed && 'revealed')}>
@@ -207,7 +207,7 @@ export function QuestionView({ q, onNext, onExit, onResult, nextLabel = 'Continu
           </div>
           {q.has_key && (!res.correct || res.self === false) && (
             <div class="fs-a">{res.correct ? <>Answer: </> : null}<b>{prettyAnswer(q)}</b>{!res.correct && res.given ? <> &middot; yours: {res.given}</> : null}
-              {res.correct && <small class="fs-src"> {q.answer_source === 'external' ? '(external source, unverified)' : q.answer_source === 'gateoverflow' ? '(GATE Overflow, community)' : ''}</small>}</div>
+              {res.correct && <small class="fs-src"> {q.answer_source === 'external' ? '(external source, unverified)' : q.answer_source === 'community' ? '(community Q&A, community)' : ''}</small>}</div>
           )}
           {why && <div class="fs-why"><Md text={why} /></div>}
           <div class="fs-links">

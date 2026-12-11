@@ -61,7 +61,7 @@ export async function drain(send: (it: OutboxItem) => Promise<'ok' | 'retry' | {
 }
 
 // ---- display preferences (per device) ----
-export interface Prefs { detail: 'focus' | 'full'; showOutside: boolean; showPre2017: boolean; haptics: boolean; papers: 'CS' | 'DA' | 'both'; sortW: boolean; simple: boolean }
+export interface Prefs { detail: 'focus' | 'full'; showOutside: boolean; showPre2017: boolean; haptics: boolean; papers: 'CS' | 'DA' | 'both'; sortW: boolean; simple: boolean; timed: boolean }
 
 // ---- theme: system | light | dark (manual override via the data-theme hook) ----
 export type Theme = 'system' | 'light' | 'dark'
@@ -73,7 +73,7 @@ export function applyTheme(t: Theme = getTheme()) {
 export function setTheme(t: Theme) { try { if (t === 'system') localStorage.removeItem(TK); else localStorage.setItem(TK, t) } catch { /* private mode */ } applyTheme(t) }
 const PK = 'gate.prefs'
 function loadPrefs(): Prefs {
-  try { return { detail: 'focus', showOutside: false, showPre2017: true, haptics: false, papers: 'both', sortW: false, simple: false, ...JSON.parse(localStorage.getItem(PK) || '{}') } } catch { return { detail: 'focus', showOutside: false, showPre2017: true, haptics: false, papers: 'both', sortW: false, simple: false } }
+  try { return { detail: 'focus', showOutside: false, showPre2017: false, haptics: false, papers: 'CS', sortW: false, simple: false, timed: true, ...JSON.parse(localStorage.getItem(PK) || '{}') } } catch { return { detail: 'focus', showOutside: false, showPre2017: false, haptics: false, papers: 'CS', sortW: false, simple: false, timed: true } }
 }
 let prefs: Prefs = loadPrefs()
 const psubs = new Set<() => void>()

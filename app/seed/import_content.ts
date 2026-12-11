@@ -72,16 +72,16 @@ export function runImportContent(videosDir = join(dataDir, 'videos')): ImportRep
         }
       }
     }
-    // ------------------------------------------------------------ 0. pre-2017 questions (GATE Overflow scrape; remote images)
+    // ------------------------------------------------------------ 0. pre-2017 questions (community Q&A scrape; remote images)
     const tagMap: Record<string, string> = readJson(join(appRoot, "seed", "go_tag_map.json"), warnings)?.tags ?? {};
     const depth = (id: string) => { let n = 0, cur: string | undefined = id; const p = db.query("SELECT parent_id FROM topics WHERE id=?"); while (cur && n < 9) { cur = (p.get(cur) as any)?.parent_id ?? undefined; if (cur) n++; } return n; };
     const dcache = new Map<string, number>();
     const dep = (id: string) => dcache.get(id) ?? (dcache.set(id, depth(id)), dcache.get(id)!);
     const upPre = db.query(`INSERT INTO questions(id,source,paper,year,session,q_no,topic_id,type,marks,stem,options,answer,difficulty,image_refs,needs_review,answer_source,discussion_url,created_by,created_at,updated_at)
-      VALUES (?, 'official', ?,?,?,?,?,?,?,?,?,?,?,?,?, 'gateoverflow', ?, 'import', ?, ?)
+      VALUES (?, 'official', ?,?,?,?,?,?,?,?,?,?,?,?,?, 'community', ?, 'import', ?, ?)
       ON CONFLICT(id) DO UPDATE SET topic_id=excluded.topic_id, type=excluded.type, marks=excluded.marks, stem=excluded.stem, options=excluded.options, answer=excluded.answer,
         difficulty=excluded.difficulty, image_refs=excluded.image_refs, needs_review=excluded.needs_review, discussion_url=excluded.discussion_url, deleted_at=NULL
-      WHERE questions.answer_source='gateoverflow'`);
+      WHERE questions.answer_source='community'`);
     const setTopics = db.query("INSERT OR IGNORE INTO question_topics(question_id, topic_id) VALUES (?,?)");
     const clrTopics = db.query("DELETE FROM question_topics WHERE question_id=?");
     for (const f of jsonFiles(join(dataDir, "external", "pre2017"))) {
@@ -91,7 +91,7 @@ export function runImportContent(videosDir = join(dataDir, 'videos')): ImportRep
       for (const r of rows) {
         const id = String(r.id ?? "");
         const existing = qExists.get(id) as any;
-        if (existing && existing.answer_source !== "gateoverflow") continue;
+        if (existing && existing.answer_source !== "community") continue;
         const type = r.q_type === "NAT" ? "NAT" : r.q_type === "MSQ" ? "MSQ" : "MCQ";
         if (!id || !r.text) { warn(`pre2017/${f}: ${id || "(no id)"} skipped (no id/text)`); continue; }
         const mapped = [...new Set<string>((r.tags ?? []).map((x: string) => tagMap[x]).filter((x: string | undefined): x is string => !!x && topicIds.has(x)))]

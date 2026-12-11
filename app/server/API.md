@@ -98,9 +98,9 @@ Content columns added by migration 0003 (all returned by `/questions`, writable 
 - `level` 1..5 (generated ladder questions), `atoms` (JSON array of blueprint atom ids), `hints` (JSON array, revealed one at a time), `verified` (generated: solved twice and agreed).
 - `solution`, `quick_method`, `explanation`, `trap_note` are the **Focus** (short) layer; `solution_full`, `quick_method_full`, `explanation_full`, `trap_note_full` are the **Full** layer (null = same text for both). See the `adhd-explain` skill.
 - `answer_check` (`agrees|disagrees|unsure`) + `answer_check_note`: independent re-solve of the official key. The official `answer` is never overwritten by the importer.
-- `answer_source`: null/`official` (official key), `official-key` (filled from an official key found later), `external` (filled from a non-official source, `needs_review=1` until a re-solve agrees), `gateoverflow` (pre-2017 community answer).
-- `in_2027_syllabus` (0/1) + `syllabus_note`; `discussion_url` (GATE Overflow thread).
-- Pre-2017 questions (2000-2016, `year<2017`) are `source=official`, `paper=CS`, `answer_source=gateoverflow`, `image_refs` are remote https URLs (render as-is, lazily), `q_no` is the id suffix (`12`, `GA3`, `1_21`). **Image URL = `/media/` + an `image_refs` entry**, e.g. `/media/img/2024-CS1-q1.png`; many raw MCQs have `options:null` because the options are only in the image.
+- `answer_source`: null/`official` (official key), `official-key` (filled from an official key found later), `external` (filled from a non-official source, `needs_review=1` until a re-solve agrees), `community` (pre-2017 community answer).
+- `in_2027_syllabus` (0/1) + `syllabus_note`; `discussion_url` (community Q&A thread).
+- Pre-2017 questions (2000-2016, `year<2017`) are `source=official`, `paper=CS`, `answer_source=community`, `image_refs` are remote https URLs (render as-is, lazily), `q_no` is the id suffix (`12`, `GA3`, `1_21`). **Image URL = `/media/` + an `image_refs` entry**, e.g. `/media/img/2024-CS1-q1.png`; many raw MCQs have `options:null` because the options are only in the image.
 
 | | Path | Body / query | Response |
 |---|---|---|---|
@@ -180,7 +180,7 @@ GATE marking: correct = marks; wrong MCQ = -1/3 (1 mark) or -2/3 (2 marks); MSQ 
 
 ## Content import (tags, ladders, explainers, external checks)
 `bun run import-content` (script `seed/import_content.ts`), `POST /api/import/content`, and every server boot (unless `IMPORT_ON_BOOT=0`) run the same idempotent importer over files shipped in `CONTENT_DIR` (default `app/data/`). Re-run whenever files change; missing or partial files are fine. Response of the endpoint: `{counts,warnings,files}`. Order: pre-2017 questions, tags, external cross-check, ladders (+explainers), links, WebP image refs, curated videos, review flags.
-- `data/external/pre2017/*.json`: GATE Overflow scrape, tags mapped with `seed/go_tag_map.json` (deepest mapped topic wins; no match => `general.unsorted`). Existing rows are only updated while `answer_source='gateoverflow'`.
+- `data/external/pre2017/*.json`: community Q&A scrape, tags mapped with `seed/go_tag_map.json` (deepest mapped topic wins; no match => `general.unsorted`). Existing rows are only updated while `answer_source='community'`.
 - `data/tags/<paper>.json`: `topic_ids[0]` => `questions.topic_id`, the rest => `question_topics`; `difficulty`; `in_2027_syllabus` + note.
 - `data/ladders/<topic_id>.json` (spec/04-ladders.md): blueprint -> `topic_notes`; `pyq_enrichment` -> official questions (COALESCE, never replaces answers); `ladder` -> `source='generated'`, ids `gen.*`, `created_by='claude'`, invalid items skipped with a warning (bad key, duplicate id...); `flashcards` -> `cards` (`created_by='claude'`, deduped by topic+front, SM-2 state kept).
 - `data/explainers/<topic_id>.json` (`_samples/` skipped): stored in `topic_explainers`.

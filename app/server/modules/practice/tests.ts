@@ -84,11 +84,15 @@ function publicQ(q: any, index: number) {
 
 function build(kind: (typeof KINDS)[number], scope: any, count: number): { qs: any[]; short?: boolean; allowed: number } {
   if (kind === "pyq") {
-    const year = Number(scope.year);
+    const year = scope.year != null ? Number(scope.year) : null;
     // a paper is the full 65: include keyless questions too, they are simply unscored
-    const all = db.query(`SELECT * FROM questions WHERE deleted_at IS NULL AND source='official' AND year=?${scope.paper ? " AND paper=?" : ""}${scope.session ? " AND session=?" : ""}`).all(year, ...(scope.paper ? [scope.paper] : []), ...(scope.session ? [scope.session] : [])) as any[];
-    const qs = all.sort((a, b) => qNum(a) - qNum(b) || String(a.q_no).localeCompare(String(b.q_no), undefined, { numeric: true }));
-    return { qs, allowed: 10800 };
+    const where = ["deleted_at IS NULL", "source='official'", year != null ? "year=?" : null, scope.paper ? "paper=?" : null, scope.session ? "session=?" : null].filter(Boolean).join(" AND ");
+    const params: any[] = [...(year != null ? [year] : []), ...(scope.paper ? [scope.paper] : []), ...(scope.session ? [scope.session] : [])];
+    const all = db.query(`SELECT * FROM questions WHERE ${where}`).all(...params) as any[];
+    const qs = all.sort((a, b) => ((a.year ?? 0) - (b.year ?? 0)) || qNum(a) - qNum(b) || String(a.q_no).localeCompare(String(b.q_no), undefined, { numeric: true }));
+    // no year given = every paper of that type back to back: 3 h per paper
+    const npapers = new Set(qs.map(q => `${q.year}|${q.session ?? q.paper}`)).size;
+    return { qs, allowed: 10800 * Math.max(1, npapers) };
   }
   if (kind === "mock") {
     const paper: "CS" | "DA" = scope.paper === "DA" ? "DA" : "CS";
@@ -150,7 +154,7 @@ export function testRoutes() {
     const scope = b.scope && typeof b.scope === "object" ? b.scope : {};
     const count = b.count === undefined ? 10 : Number(b.count);
     if (kind === "quick" && !COUNTS.includes(count) && !(scope.task_preset === true && Number.isInteger(count) && count >= 5 && count <= 65)) throw validation("count must be 5, 10, 15 or 20");
-    if (kind === "pyq" && !Number.isInteger(Number(scope.year))) throw validation("scope.year is required for a PYQ paper");
+    if (kind === "pyq" && scope.year == null && !scope.paper) throw validation("scope.year or scope.paper is required for a PYQ paper");
     if (kind === "topic" && !scope.topic_id && !scope.retake_of) throw validation("scope.topic_id is required for a topic set");
     const { qs, short, allowed } = build(kind, scope, count);
     if (!qs.length) throw new ApiError(422, "validation", "no questions match this scope");
@@ -191,7 +195,7 @@ export function testRoutes() {
         const paper = scope.paper === "DA" ? "DA" : "CS";
         mockId = uuid();
         db.run("INSERT INTO mocks(id,date,paper,year,session,label,max_score,duration_min,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-          [mockId, todayIST(), paper, scope.year ?? null, scope.session ?? null, s.kind === "mock" ? `Full mock ${paper}` : `PYQ ${scope.year ?? ""} ${scope.session ?? paper}`.trim(), 100, Math.round(spent / 60), now()]);
+          [mockId, todayIST(), paper, scope.year ?? null, scope.session ?? null, s.kind === "mock" ? `Full mock ${paper}` : scope.year == null ? `PYQ all years ${paper}` : `PYQ ${scope.year} ${scope.session ?? paper}`.trim(), 100, Math.round(spent / 60), now()]);
       }
       qrows.forEach((q, i) => {
         const a = answers.get(q.id); const given = a?.given_answer ?? null;

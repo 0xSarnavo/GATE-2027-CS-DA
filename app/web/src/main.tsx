@@ -65,6 +65,7 @@ function Shell() {
     : tab === 'today' ? <Screen query={r.query} />
     : tab === 'search' ? <Screen query={r.query} />
     : tab === 'practice' && rest[0] ? <Screen id={rest[0]} query={r.query} />
+    : tab === 'browse' ? <Screen query={r.query} />
     : tab === 'q' ? <Screen id={rest[0]} query={r.query} />
     : tab === 'cards' || tab === 'learn' || tab === 'test' ? <Screen parts={rest} query={r.query} />
     : tab === 'insights' ? <Screen parts={rest} />

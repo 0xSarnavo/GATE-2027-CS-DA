@@ -59,7 +59,8 @@ export default function Today({ query }: { query?: URLSearchParams }) {
   if (loading || !data) return <><Header title="Today" sub="Your plan for today." /><main class="page"><Loading error={error} retry={reload} /></main></>
   if (!data.day) return <><Header title="Today" sub="Your plan for today." /><main class="page"><Empty art="rest" title="Your plan starts later">Open Plan to see your first study day.</Empty><button class="btn primary" onClick={() => go('plan')}>Open Plan</button></main></>
   const { day, due, streaks } = data
-  const tasks = day.tasks
+  const jobsOn = useModules().some((m) => m.id === 'jobs' && m.enabled)
+  const tasks = day.tasks.filter((t) => jobsOn || t.type !== 'job')
   const study = studyTasks(tasks)
   const planned = plannedMin(study), done = data.done_minutes ?? 0
   const exam = settings.data?.exam_date || data.date

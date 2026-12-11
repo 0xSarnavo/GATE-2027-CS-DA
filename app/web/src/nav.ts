@@ -28,7 +28,7 @@ export const HOME = 'today'
 
 export const tabOf = (path: string) => {
   const first = path.split(/[/?]/)[0]
-  return first === 'q' || first === 'mistakes' || first === 'priority' || first === 'drill' ? 'practice' : first === 'dev' ? 'settings' : first === 'calendar' ? 'plan' : first
+  return first === 'q' || first === 'mistakes' || first === 'priority' || first === 'drill' || first === 'browse' ? 'practice' : first === 'dev' ? 'settings' : first === 'calendar' ? 'plan' : first
 }
 export const isHome = (raw: string) => { const p = raw.split('?')[0].replace(/\/+$/, ''); return p === '' || p === HOME }
 
@@ -45,6 +45,7 @@ export function parentRoute(raw: string, parentOf?: (topicId: string) => string 
       const p = parentOf?.(b); return p ? 'learn/' + p : 'learn'
     }
     case 'practice': { const p = parentOf?.(b); return p ? 'practice/' + p : 'practice' }
+    case 'browse': return 'practice'
     case 'q': {
       const from = new URLSearchParams(raw.split('?')[1] ?? '').get('from')
       return from && !from.startsWith('q/') && !from.startsWith('/') ? from : 'practice'

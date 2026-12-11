@@ -12,6 +12,7 @@ export const screens = {
   priority: { module: 'practice', component: lazy(() => import('./practice/Priority')) },
   drill: { module: 'practice', component: lazy(() => import('./practice/Drill')) },
   practice: { module: 'practice', component: lazy(() => import('./practice/Practice').then(m => ({ default: m.Practice }))) },
+  browse: { module: 'practice', component: lazy(() => import('./practice/Practice').then(m => ({ default: m.Browse }))) },
   topic: { module: 'practice', component: lazy(() => import('./practice/Practice').then(m => ({ default: m.TopicPage }))) },
   q: { module: 'practice', component: lazy(() => import('./practice/Question')) },
   mistakes: { module: 'practice', component: lazy(() => import('./practice/Mistakes')) },

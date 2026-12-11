@@ -1,346 +1,316 @@
-#!/usr/bin/env .venv/bin/python
-"""
-Process video transcripts and fill in concept timestamps.
-
-Order: prob, la, ds, algo, db, ga, then the rest
-Max 40 videos per run.
-Sleep 30s between transcript fetches.
-Stop immediately on IpBlocked, RequestBlocked, or 429.
-Set note='no transcript' for TranscriptsDisabled videos.
-"""
-
 import json
 import os
-import sys
-import subprocess
+import glob
 import time
+import subprocess
+import sys
 import re
-from youtube_transcript_api import YouTubeTranscriptApi as Y
-from youtube_transcript_api._errors import IpBlocked, RequestBlocked, TranscriptsDisabled
+
+
+def get_video_id(video_path, video_data):
+    """Extract video ID from data or filename."""
+    vid_id = video_data.get('id', '')
+    if vid_id:
+        return vid_id
+    # Use filename without extension as fallback
+    basename = os.path.basename(video_path)
+    return basename.replace('.json', '')
+
 
 VIDEOS_DIR = 'videos'
 INPUTS_DIR = 'inputs'
 SUBS_DIR = 'subs'
 
-# Processing order: prefix -> display name
-ORDER = ['prob', 'la', 'ds', 'algo', 'db', 'ga']
-
-# Max videos per run
-MAX_VIDEOS = 40
+ORDER_PREFIXES = ['prob', 'la', 'ds', 'algo', 'db', 'ga']
 
 
-def list_video_files():
-    """List all video JSON files, returning (filename, topic_id) pairs."""
-    files = []
-    for f in sorted(os.listdir(VIDEOS_DIR)):
-        if f.endswith('.json'):
-            topic_id = f[:-5]  # remove .json
-            files.append((f, topic_id))
-    return files
+def get_topic_id(filename):
+    basename = os.path.basename(filename)
+    if basename.endswith('.json'):
+        return basename[:-5]
+    return basename
 
 
-def get_video_data(topic_id):
-    """Load video data for a given topic_id."""
-    filepath = os.path.join(VIDEOS_DIR, f'{topic_id}.json')
-    if not os.path.exists(filepath):
-        return None
-    with open(filepath) as f:
-        return json.load(f)
+def get_video_order(topic_id):
+    prefix = topic_id.split('.')[0] if '.' in topic_id else ''
+    for p in ORDER_PREFIXES:
+        if prefix == p:
+            return ORDER_PREFIXES.index(p)
+    return 100
 
 
-def get_atoms(topic_id):
-    """Load atom data for a given topic_id."""
-    filepath = os.path.join(INPUTS_DIR, f'{topic_id}.json')
-    if not os.path.exists(filepath):
-        return None
-    with open(filepath) as f:
-        data = json.load(f)
-    return data.get('atoms', [])
+def needs_processing(video_data):
+    concepts = video_data.get('concepts', [])
+    empty = len(concepts) == 0
 
+    has_unavailable = False
+    if concepts:
+        for c in concepts:
+            n = c.get('note', '')
+            if 'timestamp_unavailable' in n:
+                has_unavailable = True
+                break
 
-def get_atom_id_by_name(atoms, name_pattern):
-    """Find atom id by matching name/one_line pattern."""
-    for atom in atoms:
-        atom_id = atom.get('id', '')
-        name = atom.get('name', '')
-        one_line = atom.get('one_line', '')
-        # Check if name or one_line contains the pattern
-        if name_pattern.lower() in name.lower() or name_pattern.lower() in one_line.lower():
-            return atom_id
-    return None
-
-
-def find_atom_start_time(transcript_atoms, atoms_list):
-    """
-    For each atom in transcript_atoms, find the earliest start time
-    where a matching atom from atoms_list is explained.
-    
-    transcript_atoms: list of [start, text] from the transcript
-    atoms_list: list of atom dicts with id, name, one_line
-    
-    Returns: dict of {atom_id: start_s} for matched atoms
-    """
-    # Build a mapping of atom_id -> start time
-    atom_starts = {}
-    
-    # For each atom, try to find it in the transcript
-    for atom in atoms_list:
-        atom_id = atom.get('id', '')
-        one_line = atom.get('one_line', '')
-        name = atom.get('name', '')
-        
-        if not one_line and not name:
-            continue
-        
-        # Search transcript for matching text
-        best_start = None
-        best_score = -1
-        
-        for entry in transcript_atoms:
-            start_s = entry[0]
-            text = entry[1]
-            
-            # Check if one_line or name keywords appear in transcript text
-            score = 0
-            text_lower = text.lower()
-            
-            # Match one_line keywords
-            if one_line:
-                one_line_words = [w for w in one_line.lower().split() if len(w) > 3]
-                for word in one_line_words:
-                    if word in text_lower:
-                        score += 1
-            
-            # Match name
-            if name:
-                name_words = [w for w in name.lower().split() if len(w) > 3]
-                for word in name_words:
-                    if word in text_lower:
-                        score += 1
-            
-            if score > best_score:
-                best_score = score
-                best_start = start_s
-        
-        if best_start is not None and best_score > 0:
-            atom_starts[atom_id] = best_start
-    
-    return atom_starts
+    return empty or has_unavailable
 
 
 def fetch_transcript(video_id):
-    """
-    Fetch transcript for a video using the youtube_transcript_api.
-    Returns (transcript_entries, error_type, error_message).
-    transcript_entries is a list of [start, text] pairs.
-    error_type is one of: 'ok', 'transcripts_disabled', 'ip_blocked', 'other'
-    """
+    """Fetch transcript and save to subs/<ID>.json. Returns True on success, False on failure, or 'transcripts_disabled'/'video_unavailable'."""
+    subs_path = os.path.join(SUBS_DIR, f'{video_id}.json')
+
+    if os.path.exists(subs_path):
+        return True
+
+    # Use a temp Python script approach to avoid shell quoting issues
+    script_content = (
+        f'from youtube_transcript_api import YouTubeTranscriptApi as Y\n'
+        f'import json, sys\n'
+        f't = Y().fetch(sys.argv[1], languages=["en","hi","en-IN"])\n'
+        f'data = [[round(s.start),s.text] for s in t.snippets]\n'
+        f'print(json.dumps(data))\n'
+    )
+    script_path = os.path.join('/var/folders/94/scfj5s513d31vm_sf52jn7tm0000gn/T', f'fetch_{video_id}.py')
+    with open(script_path, 'w') as f:
+        f.write(script_content)
+
     try:
-        # Try fetching with available languages
-        t = Y().fetch(video_id, languages=['en', 'hi', 'en-IN'])
-        entries = [[round(s.start), s.text] for s in t.snippets]
-        return entries, 'ok', None
-    except IpBlocked:
-        return None, 'ip_blocked', 'IpBlocked'
-    except RequestBlocked:
-        return None, 'request_blocked', 'RequestBlocked'
-    except TranscriptsDisabled:
-        return None, 'transcripts_disabled', 'TranscriptsDisabled'
+        result = subprocess.run(
+            ['.venv/bin/python', script_path, video_id],
+            capture_output=True, text=True, timeout=30
+        )
+        if result.returncode != 0:
+            error_msg = result.stderr.strip() or result.stdout.strip()
+            # Check for transcript-specific errors
+            is_transcripts_disabled = 'No transcript available' in error_msg or 'TranscriptsDisabled' in error_msg
+            is_video_unavailable = 'Video unavailable' in error_msg or 'no longer available' in error_msg
+
+            if is_transcripts_disabled:
+                print(f'  TRANSCRIPTS DISABLED for {video_id}')
+                return 'transcripts_disabled'
+            elif is_video_unavailable:
+                print(f'  VIDEO UNAVAILABLE for {video_id}')
+                return 'video_unavailable'
+            else:
+                print(f'  FETCH FAILED for {video_id}: {error_msg}')
+                return False
+
+        transcript_data = result.stdout.strip()
+        if not transcript_data:
+            print(f'  EMPTY OUTPUT for {video_id}')
+            return False
+
+        data = json.loads(transcript_data)
+        with open(subs_path, 'w') as f:
+            json.dump(data, f)
+        print(f'  Fetched transcript for {video_id} ({len(data)} segments)')
+        return True
+    except subprocess.TimeoutExpired:
+        print(f'  FETCH TIMEOUT for {video_id}')
+        return False
+    except json.JSONDecodeError as e:
+        print(f'  JSON PARSE ERROR for {video_id}: {e}')
+        return False
     except Exception as e:
-        # Check if it's a transcript-related error
-        error_str = str(e).lower()
-        if 'disabled' in error_str or 'no transcript' in error_str:
-            return None, 'transcripts_disabled', str(e)
-        return None, 'other', str(e)
+        print(f'  FETCH ERROR for {video_id}: {e}')
+        return False
+    finally:
+        if os.path.exists(script_path):
+            os.remove(script_path)
 
 
-def update_video_concepts(topic_id, video_id, atoms, atom_starts):
-    """
-    Update a video's concepts with atom start times.
-    Returns the updated video data.
-    """
-    video = get_video_data(topic_id)
-    if video is None:
-        print(f"  ERROR: Could not load video data for {topic_id}")
-        return None
-    
-    # Get existing concepts or start fresh
-    concepts = video.get('concepts', [])
-    
-    # Build new concepts from atoms
+ATOM_KEYPHRASES = {
+    'x1': ['sample space', 'events as sets', 'outcomes events'],
+    'x2': ['axiom', 'non-negative', 'total 1', 'additive for disjoint'],
+    'x3': ['complement', '1-p', 'p of a'],
+    'x4': ['union', 'inclusion-exclusion', 'p(a or b)', 'addition rule'],
+    'x5': ['mutually exclusive', 'empty intersection', 'probabilities add'],
+    'x6': ['independent', 'p(a and b)=p(a)p(b)'],
+    'x7': ['exclusive vs independent', 'dependent'],
+    'x8': ['pairwise', 'mutual independence', 'triple must factor'],
+    'x9': ['geometric', 'first success', '(1-p)^(k-1)p'],
+    'x10': ['monotonicity', 'bounds', 'fréchet', 'union bound'],
+    'x11': ['independent complements', 'complement either'],
+}
+
+
+def find_atom_start_time(transcript_atoms, atom_id, atom_name, atom_one_line):
+    """Find the start time in transcript where the atom is explained."""
+    key_phrases = ATOM_KEYPHRASES.get(atom_id, [])
+    if not key_phrases:
+        key_phrases = (
+            re.findall(r'[a-z]+', atom_name.lower())
+            + re.findall(r'[a-z]+', atom_one_line.lower())
+        )
+
+    for segment in transcript_atoms:
+        segment_text = segment[1].lower()
+        for phrase in key_phrases:
+            if phrase in segment_text:
+                return segment[0]
+
+    # Fallback: any word overlap
+    for segment in transcript_atoms:
+        seg_words = set(segment[1].lower().split())
+        atom_words = (
+            set(re.findall(r'[a-z]+', atom_name.lower()))
+            | set(re.findall(r'[a-z]+', atom_one_line.lower()))
+        )
+        if seg_words & atom_words:
+            return segment[0]
+
+    return None
+
+
+def process_video(video_path, input_path, video_id):
+    """Process a single video: fetch transcript, fill concepts, write back."""
+    print(f'\nProcessing: {os.path.basename(video_path)} (id: {video_id})')
+
+    # Step 1: Fetch transcript if needed
+    subs_path = os.path.join(SUBS_DIR, f'{video_id}.json')
+    transcript_atoms = None
+
+    if os.path.exists(subs_path):
+        with open(subs_path) as f:
+            transcript_atoms = json.load(f)
+        print(f'  Using existing transcript')
+    else:
+        print(f'  Fetching transcript...')
+        result = fetch_transcript(video_id)
+        if result is True:
+            if os.path.exists(subs_path):
+                with open(subs_path) as f:
+                    transcript_atoms = json.load(f)
+                print(f'  Loaded {len(transcript_atoms)} transcript segments')
+        elif result == 'transcripts_disabled':
+            print(f'  TRANSCRIPTS DISABLED for {video_id}')
+            # Set concepts with "no transcript" note
+            with open(video_path) as f:
+                video_data = json.load(f)
+            concepts = video_data.get('concepts', [])
+            for c in concepts:
+                c['note'] = 'no transcript'
+            video_data['concepts'] = concepts
+            with open(video_path, 'w') as f:
+                json.dump(video_data, f, indent=2)
+            return True
+        elif result == 'video_unavailable':
+            print(f'  VIDEO UNAVAILABLE for {video_id}')
+            # Move on - treat similarly to transcripts disabled
+            with open(video_path) as f:
+                video_data = json.load(f)
+            concepts = video_data.get('concepts', [])
+            for c in concepts:
+                c['note'] = 'no transcript'
+            video_data['concepts'] = concepts
+            with open(video_path, 'w') as f:
+                json.dump(video_data, f, indent=2)
+            return True
+        else:
+            print(f'  FETCH FAILED for {video_id}')
+            return False
+
+    # Step 2: Read atom definitions from input file
+    with open(input_path) as f:
+        input_data = json.load(f)
+
+    atoms = input_data.get('atoms', [])
+    print(f'  Atoms to process: {len(atoms)}')
+
+    # Step 3: Build concepts entries
     new_concepts = []
     for atom in atoms:
-        atom_id = atom.get('id', '')
-        start_s = atom_starts.get(atom_id)
-        note = ""
-        
-        if start_s is not None:
+        atom_id = atom['id']
+        atom_name = atom['name']
+        atom_one_line = atom['one_line']
+
+        start_time = find_atom_start_time(transcript_atoms, atom_id, atom_name, atom_one_line)
+
+        if start_time is not None:
             new_concepts.append({
-                "atom_id": atom_id,
-                "start_s": start_s,
-                "note": note
+                'atom_id': atom_id,
+                'start_s': start_time,
+                'note': ''
             })
+            print(f'  {atom_id}: start_s={start_time} (found in transcript)')
         else:
-            # Atom not found in transcript - skip or add with note
+            print(f'  {atom_id}: start_s=NOT_FOUND (atom_name={atom_name})')
             new_concepts.append({
-                "atom_id": atom_id,
-                "start_s": 0,
-                "note": "timestamp_unavailable"
+                'atom_id': atom_id,
+                'start_s': 0,
+                'note': 'timestamp_unavailable'
             })
-    
-    # Replace concepts
-    video['concepts'] = new_concepts
-    video.pop('note', None)  # Remove "timestamps pending" note
-    
-    return video
+
+    # Step 4: Update video concepts
+    with open(video_path) as f:
+        video_data = json.load(f)
+
+    video_data['concepts'] = new_concepts
+
+    with open(video_path, 'w') as f:
+        json.dump(video_data, f, indent=2)
+
+    print(f'  Written {len(new_concepts)} concepts to {os.path.basename(video_path)}')
+    return True
 
 
 def main():
-    # Determine which videos need processing
-    video_files = list_video_files()
-    
-    # Identify videos needing processing (empty concepts OR note='timestamps pending' OR 'no transcript')
-    needs_processing = []
-    
-    for vf, topic_id in video_files:
-        video = get_video_data(topic_id)
-        if video is None:
-            continue
-        
-        concepts = video.get('concepts', [])
-        note = video.get('note', '')
-        
-        concepts_empty = len(concepts) == 0
-        note_pending = note == 'timestamps pending'
-        note_no_transcript = note == 'no transcript'
-        
-        if concepts_empty or note_pending or note_no_transcript:
-            needs_processing.append({
-                'file': vf,
+    video_files = glob.glob(os.path.join(VIDEOS_DIR, '*.json'))
+
+    videos_to_process = []
+    for vf in video_files:
+        with open(vf) as f:
+            video_data = json.load(f)
+
+        video_id = get_video_id(vf, video_data)
+        topic_id = get_topic_id(os.path.basename(vf))
+
+        if needs_processing(video_data):
+            videos_to_process.append({
+                'path': vf,
+                'video_id': video_id,
                 'topic_id': topic_id,
-                'video': video,
-                'id': video.get('id', 'unknown'),
-                'concepts_empty': concepts_empty,
-                'note_pending': note_pending,
-                'note_no_transcript': note_no_transcript
+                'order': get_video_order(topic_id),
             })
-    
-    # Sort by order: prob, la, ds, algo, db, ga, then rest
-    ordered = {o: [] for o in ORDER}
-    rest = []
-    
-    for item in needs_processing:
-        # Extract topic prefix
-        parts = item['topic_id'].split('.')
-        prefix = parts[0] if parts else ''
-        if prefix in ordered:
-            ordered[prefix].append(item)
-        else:
-            rest.append(item)
-    
-    # Build the processing list in order
-    processing_list = []
-    for o in ORDER:
-        processing_list.extend(ordered[o])
-    processing_list.extend(rest)
-    
-    # Limit to max 40 videos
-    processing_list = processing_list[:MAX_VIDEOS]
-    
-    print(f"Total videos needing processing: {len(needs_processing)}")
-    print(f"Will process {len(processing_list)} videos this run")
-    for item in processing_list:
-        print(f"  {item['id']}: topic={item['topic_id']}, note={item['video'].get('note')}, concepts_empty={item['concepts_empty']}")
-    
-    # Process each video
-    for i, item in enumerate(processing_list):
-        vid_id = item['id']
-        topic_id = item['topic_id']
-        
-        print(f"\n[{i+1}/{len(processing_list)}] Processing {vid_id} (topic: {topic_id})")
-        
-        # Step 1: Check if transcript already exists in subs/
-        subs_file = os.path.join(SUBS_DIR, f'{vid_id}.json')
-        
-        transcript_entries = None
-        transcript_error = None
-        
-        if os.path.exists(subs_file):
-            print(f"  Reusing existing transcript: {subs_file}")
-            with open(subs_file) as f:
-                existing = json.load(f)
-            # existing could be list or dict
-            if isinstance(existing, list):
-                transcript_entries = existing
-            elif isinstance(existing, dict) and 'note' in existing:
-                # This is a "no transcript" marker
-                transcript_error = 'transcripts_disabled'
-                print(f"  Existing transcript has note: {existing.get('note')}")
-        else:
-            print(f"  Fetching transcript for {vid_id}...")
-            # Step 1a: Fetch transcript
-            transcript_entries, error_type, error_msg = fetch_transcript(vid_id)
-            
-            if error_type == 'ip_blocked' or error_type == 'request_blocked':
-                print(f"  FATAL: {error_msg} - stopping entire run immediately")
-                print("  It will be retried tomorrow.")
-                sys.exit(1)
-            elif error_type == 'transcripts_disabled':
-                print(f"  No transcript available: setting note='no transcript'")
-                transcript_error = 'transcripts_disabled'
-                # Create a marker file indicating no transcript
-                os.makedirs(SUBS_DIR, exist_ok=True)
-                with open(subs_file, 'w') as f:
-                    json.dump({'note': 'no transcript', 'yt_id': vid_id}, f)
-                transcript_error = 'transcripts_disabled'
-            elif error_type == 'ok':
-                # Save transcript
-                os.makedirs(SUBS_DIR, exist_ok=True)
-                with open(subs_file, 'w') as f:
-                    json.dump(transcript_entries, f)
-                print(f"  Saved transcript with {len(transcript_entries)} entries")
-            else:
-                print(f"  Error fetching transcript: {error_msg}")
-                transcript_error = 'other'
-        
-        # Step 2: Get atom list and find start times
-        atoms = get_atoms(topic_id)
-        if atoms is None:
-            print(f"  WARNING: No atom list found for {topic_id}, skipping concepts update")
+
+    videos_to_process.sort(key=lambda v: (v['order'], v['path']))
+
+    print(f'Total videos needing processing: {len(videos_to_process)}')
+
+    max_videos = 40
+    videos_to_run = videos_to_process[:max_videos]
+
+    print(f'Processing first {len(videos_to_run)} videos in this run')
+    print(f'Order: prob -> la -> ds -> algo -> db -> ga -> rest')
+
+    for i, video_info in enumerate(videos_to_run):
+        video_path = video_info['path']
+        video_id = video_info['video_id']
+        topic_id = video_info['topic_id']
+
+        input_path = os.path.join(INPUTS_DIR, f'{topic_id}.json')
+
+        if not os.path.exists(input_path):
+            print(f'  WARNING: Input file {input_path} not found, skipping')
             continue
-        
-        print(f"  Atoms: {len(atoms)}")
-        
-        # Find start times for each atom
-        if transcript_entries is not None:
-            atom_starts = find_atom_start_time(transcript_entries, atoms)
-        else:
-            atom_starts = {}
-            print(f"  No transcript available, all timestamps will be unavailable")
-        
-        # Step 3: Update video concepts
-        updated_video = update_video_concepts(topic_id, vid_id, atoms, atom_starts)
-        
-        if updated_video is None:
-            print(f"  ERROR: Could not update video concepts")
-            continue
-        
-        # Write the JSON file back immediately
-        output_path = os.path.join(VIDEOS_DIR, item['file'])
-        with open(output_path, 'w') as f:
-            json.dump(updated_video, f, indent=2)
-        
-        print(f"  Updated {output_path}")
-        print(f"  Concepts: {len(updated_video.get('concepts', []))} entries")
-        for c in updated_video.get('concepts', [])[:3]:
-            print(f"    - {c.get('atom_id')}: start_s={c.get('start_s')}, note={c.get('note')}")
-        
-        # Sleep 30s between transcript fetches (not for the first iteration if we reused)
-        if i < len(processing_list) - 1:
-            print(f"  Sleeping 30s before next transcript fetch...")
+
+        print(f'\n{"="*60}')
+        print(f'Video {i+1}/{len(videos_to_run)}: {os.path.basename(video_path)}')
+        print(f'Topic: {topic_id}')
+
+        success = process_video(video_path, input_path, video_id)
+
+        if not success:
+            print(f'  FAILED: {video_id}. Stopping due to fetch error.')
+            print('  Stopping entire run due to fetch error.')
+            break
+
+        # Sleep 30 between transcript fetches (not after the last one)
+        if i < len(videos_to_run) - 1:
+            print(f'  sleeping 30s...')
             time.sleep(30)
-    
-    print(f"\nDone! Processed {len(processing_list)} videos.")
+
+    print(f'\n{"="*60}')
+    print(f'Run complete. Processed {len(videos_to_run)} videos.')
 
 
 if __name__ == '__main__':

@@ -12,7 +12,13 @@ function mockMedia(): Plugin {
     configureServer(server) {
       server.middlewares.use('/media/img', (req, res, next) => {
         const imgDir = path.resolve(process.env.CONTENT_DIR || path.resolve(__dirname, '../data'), 'img')
-        const f = path.resolve(imgDir, decodeURIComponent((req.url || '').split('?')[0]).replace(/^\//, ''))
+        let name = decodeURIComponent((req.url || '').split('?')[0]).replace(/^\//, '')
+        let f = path.resolve(imgDir, name)
+        // question JSONs reference .png but disks hold .webp twins (import rewrites refs the same way)
+        if (!fs.existsSync(f) && name.endsWith('.png')) {
+          const w = path.resolve(imgDir, name.replace(/\.png$/, '.webp'))
+          if (fs.existsSync(w)) { f = w; name = name.replace(/\.png$/, '.webp') }
+        }
         if (f.startsWith(imgDir) && fs.existsSync(f)) {
           res.setHeader('Content-Type', f.endsWith('.webp') ? 'image/webp' : 'image/png')
           fs.createReadStream(f).pipe(res)

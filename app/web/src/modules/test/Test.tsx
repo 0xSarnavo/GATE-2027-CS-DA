@@ -43,7 +43,7 @@ function TestHome({ query }: { query: URLSearchParams }) {
   })
   const done = ((recent.data ?? []) as any[]).filter((x) => x.submitted_at).slice(0, 5)
   const KIND: Record<string, string> = { quick: 'Quick test', topic: 'Chapter test', pyq: 'Past paper', mock: 'Full mock' }
-  const paperChoices = (papers.data ?? []).filter((p: any) => !query.get('paper') || p.paper === query.get('paper'))
+  const paperChoices = (papers.data ?? []).filter((p: any) => p.paper === 'CS' && (!query.get('paper') || p.paper === query.get('paper')))
   const nPapers = paperChoices.length
   return (
     <>
@@ -85,6 +85,10 @@ function TestHome({ query }: { query: URLSearchParams }) {
         <Sheet title="Choose a past paper" onClose={() => setSheet(null)}>
           {papers.loading ? <Loading /> : nPapers === 0 ? <Empty art="empty" title="No full papers yet">Papers appear here once a year has its complete question set.</Empty> : (
             <ul class="list">
+              {(!query.get('paper') || query.get('paper') === 'CS') && paperChoices.some((p: any) => p.paper === 'CS') && (
+                <li><button class="lrow" disabled={!!busy} onClick={() => run('pall', () => begin('pyq', { paper: 'CS' }))}>
+                  <span><b>All years 2017-2026</b><small class="concept-line">{paperChoices.filter((p: any) => p.paper === 'CS').reduce((n: number, p: any) => n + p.n, 0)} questions · 3h per paper</small></span><Icon.chev size={18} /></button></li>
+              )}
               {paperChoices.map((p: any) => (
                 <li><button class="lrow" disabled={!!busy} onClick={() => run('p' + p.year + p.session, () => begin('pyq', { year: p.year, paper: p.paper, session: p.session }))}>
                   <span><b>{p.year} {p.session}</b><small class="concept-line">{p.n} questions</small></span><Icon.chev size={18} /></button></li>
@@ -98,7 +102,6 @@ function TestHome({ query }: { query: URLSearchParams }) {
           <p class="muted">65 questions (10 General Aptitude and 55 from your subject), picked by how often GATE asks each topic. You get 3 hours, a question list, mark for review and a calculator.</p>
           <div class="two">
             {(!query.get('paper') || query.get('paper') === 'CS') && <button class="btn primary" disabled={!!busy} onClick={() => run('mockCS', () => begin('mock', { paper: 'CS' }))}>{busy === 'mockCS' ? '...' : 'Computer Science'}</button>}
-            {(!query.get('paper') || query.get('paper') === 'DA') && <button class="btn primary" disabled={!!busy} onClick={() => run('mockDA', () => begin('mock', { paper: 'DA' }))}>{busy === 'mockDA' ? '...' : 'Data Science and AI'}</button>}
           </div>
         </Sheet>
       )}
