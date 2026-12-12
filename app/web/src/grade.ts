@@ -31,4 +31,3 @@ export function sm2Next(ease = 2.5, interval = 0, reps = 0, grade: number) {
   const i = reps === 0 ? 1 : reps === 1 ? 6 : Math.round(interval * e)
   return { interval: i, ease: e, reps: reps + 1 }
 }
-export const ivLabel = (d: number) => (d < 1 ? '<1d' : d < 30 ? `${d}d` : d < 365 ? `${Math.round(d / 30)}mo` : `${(d / 365).toFixed(1)}y`)

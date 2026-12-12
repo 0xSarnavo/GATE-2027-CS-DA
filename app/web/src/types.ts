@@ -7,6 +7,8 @@ export interface Task {
   done_minutes?: number; carried_over_from?: string | null; carry_count?: number
   time_block?: string | null; sort?: number
   auto_done?: number | boolean; auto_reason?: string | null; target_topic_id?: string | null; task_kind?: string
+  /** The server's clock at the last change. */
+  updated_at?: string
 }
 export interface Day { date: string; available_minutes?: number | null; day_kind?: string; note?: string; tasks: Task[] }
 export interface Goal { id?: string; text: string; done?: boolean; metric?: string; target?: number; current?: number; progress?: number }
@@ -23,8 +25,8 @@ export interface Today {
 }
 export interface Topic {
   id: string; name: string; parent_id: string | null; scope: Scope; subject_id?: string
-  question_count?: number
-  progress?: { status?: string; confidence?: number | null; questions_done?: number; questions_correct?: number }
+  question_count?: number; official_count?: number; video_count?: number
+  progress?: { status?: string; confidence?: number | null; questions_done?: number; questions_correct?: number; last_studied_on?: string | null }
 }
 export interface Q {
   id: string; source: string; paper?: string; year?: number; session?: string; q_no?: string | number
@@ -48,6 +50,8 @@ export interface Mistake { id: string; question_id: string; stage: number; due_o
 export interface Card {
   id: string; topic_id?: string | null; kind: string; front: string; back: string; hint?: string
   ease?: number; interval_d?: number; reps?: number; due_on?: string; tags?: string[]
+  /** Set by /cards/due: never reviewed yet, so part of the daily allowance and not due. */
+  is_new?: boolean
 }
 export type ErrorType = 'concept' | 'calculation' | 'reading' | 'time' | 'guess'
 

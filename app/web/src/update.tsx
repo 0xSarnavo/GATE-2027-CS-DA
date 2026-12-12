@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { useSync } from './store'
 import { Icon, Sheet } from './ui'
 import { Md } from './md'
-import { isMidTask, updateAction } from './update-policy'
+import { hasUnsaved, isMidTask, updateAction } from './update-policy'
 
 export interface Changelog { version: string; build?: string; date?: string; items: string[] }
 const BK = 'gate.build' // the build this device last ran
@@ -20,6 +20,9 @@ export async function loadChangelog(): Promise<Changelog | null> {
     return j && typeof j.version === 'string' ? { version: j.version, build: typeof j.build === 'string' ? j.build : undefined, date: j.date, items: Array.isArray(j.items) ? j.items.map(String) : [] } : null
   } catch { return null }
 }
+let asked = false // "Update now": the user chose to, so nothing holds it back
+/** The new version has taken over, here or in another tab: reload, but not over something that is not saved yet. */
+export function reloadWhenFree() { if (asked || !hasUnsaved()) location.reload(); else setTimeout(reloadWhenFree, 1500) }
 export const applyUpdate = () => navigator.serviceWorker?.getRegistration().then((g) => g?.waiting?.postMessage('skipWaiting'))
 
 export function inputOrOverlayOpen(): boolean {
@@ -45,14 +48,13 @@ export function UpdateCard() {
     return () => { removeEventListener('hashchange', f); removeEventListener('popstate', f); clearInterval(t) }
   }, [s.updateReady])
   const mid = isMidTask(location.hash)
-  const action = !mid && inputOrOverlayOpen() ? 'none' : updateAction(s.updateReady, mid, ls.get(LK), cl?.build ?? null)
+  const action = !mid && inputOrOverlayOpen() ? 'none' : updateAction(s.updateReady, mid, ls.get(LK), cl?.build ?? null, hasUnsaved())
   useEffect(() => { if (action === 'apply' && !applied.current) { applied.current = true; applyUpdate() } }, [action])
   if (action !== 'card') return null
   return (
-    <section class="upd card" role="region" aria-label="App update">
-      <div class="upd-h"><span class="upd-ic"><Icon.bolt size={22} /></span><div><b>New version ready</b>{cl && <small>v{cl.version}</small>}</div></div>
-      <p class="muted upd-n">It installs when you finish this.</p>
-      <div class="upd-b"><button class="btn sm" onClick={() => { ls.set(LK, cl!.build!); bump((n) => n + 1) }}>Later</button><button class="btn primary sm grow" onClick={() => { applied.current = true; applyUpdate() }}>Update now</button></div>
+    <section class="upd" role="region" aria-label="App update">
+      <p><b>New version ready</b><span class="k-meta">{cl && `Version ${cl.version}. `}It installs by itself when you finish this.</span></p>
+      <p class="k-links"><button type="button" class="k-txt" onClick={() => { applied.current = asked = true; applyUpdate() }}>Update now</button><button type="button" class="k-txt" onClick={() => { ls.set(LK, cl!.build!); bump((n) => n + 1) }}>Later</button></p>
     </section>
   )
 }
@@ -66,7 +68,7 @@ const updatedNote = () => (noteOnce ??= (async () => {
   return c && (!c.build || c.build === __BUILD_ID__) ? c : { version: __APP_VERSION__, items: [] }
 })())
 
-/** After an update: a 3-second "Updated · see what's new" toast. Tapping it opens the notes. */
+/** After an update: a 3-second "Updated. See what's new" toast. Tapping it opens the notes. */
 export function UpdatedNote() {
   const [cl, setCl] = useState<Changelog | null>(null)
   const [show, setShow] = useState(false), [open, setOpen] = useState(false)
@@ -75,11 +77,11 @@ export function UpdatedNote() {
   if (!cl) return null
   return (
     <>
-      {show && !open && <button class="upd-toast" role="status" onClick={() => { setShow(false); setOpen(true) }}><Icon.check size={18} /><span>Updated · see what's new</span></button>}
+      {show && !open && <button class="upd-toast" role="status" onClick={() => { setShow(false); setOpen(true) }}><Icon.check size={18} /><span>Updated. <u>See what's new</u></span></button>}
       {open && (
-        <Sheet title={`What's new in v${cl.version}`} onClose={() => setOpen(false)}>
-          {cl.items.length ? <ul class="upd-l">{cl.items.map((i) => <li><Md text={i} /></li>)}</ul> : <p class="muted">Fixes and improvements.</p>}
-          <button class="btn primary block" onClick={() => setOpen(false)}>Got it</button>
+        <Sheet title={`What's new in version ${cl.version}`} onClose={() => setOpen(false)}>
+          {cl.items.length ? <ul class="upd-l">{cl.items.map((i) => <li><Md text={i} /></li>)}</ul> : <p>Fixes and small improvements.</p>}
+          <button type="button" class="btn block" onClick={() => setOpen(false)}>Close</button>
         </Sheet>
       )}
     </>

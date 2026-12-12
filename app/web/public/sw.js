@@ -7,6 +7,14 @@ const DATA = 'gate-data-' + V
 const KEEP = [SHELL, RUNTIME, DATA]
 const EXTRA = [] // Vite fills this with lazy screen JS/CSS at build time
 
+/** Store one file. A download that gets stuck is dropped and tried once more, so it can never hold up the whole install. */
+async function keep(cache, url, tries = 2, ms = 30000) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), ms)
+  try { const r = await fetch(url, { signal: stop.signal }); if (!r.ok) return; await cache.put(url, r) }
+  catch { if (tries > 1) return keep(cache, url, tries - 1, ms) }
+  finally { clearTimeout(t) }
+}
+
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
     const cache = await caches.open(SHELL)
@@ -15,7 +23,7 @@ self.addEventListener('install', (e) => {
     const urls = new Set(['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/apple-touch-icon.png', '/icons/icon.svg', ...EXTRA])
     for (const m of html.matchAll(/(?:src|href)="(\/[^"]+\.(?:js|css))"/g)) urls.add(m[1])
     await cache.put('/index.html', res)
-    await Promise.all([...urls].filter((u) => u !== '/index.html').map((u) => cache.add(u).catch(() => {})))
+    await Promise.all([...urls].filter((u) => u !== '/index.html').map((u) => keep(cache, u)))
   })())
   // never skipWaiting automatically: the UI asks (so a quiz is never reloaded mid-question)
 })

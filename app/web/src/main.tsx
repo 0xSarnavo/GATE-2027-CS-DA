@@ -4,9 +4,12 @@ import { useEffect, useState } from 'preact/hooks'
 import './styles.css'
 import { me, login, locallySignedOut, setUnauthHandler, startSync, ApiError } from './api'
 import { useRoute, go, setNavToast } from './router'
+import { isFullScreen } from './nav'
+import { Skeleton } from './kit'
 import { Header, TabBar, Toasts, Field, toast, Logo } from './ui'
-import { UpdateCard, UpdatedNote } from './update'
-import { setSync, useSync, applyTheme } from './store'
+import { Rejected } from './rejected'
+import { reloadWhenFree, UpdateCard, UpdatedNote } from './update'
+import { setSync, applyTheme } from './store'
 import { screens, moduleEnabled, refreshModules, setModules, tabs, useModules } from './modules'
 import { getOnboardingStatus } from './api'
 import Onboarding from './modules/planner/Onboarding'
@@ -25,59 +28,49 @@ function Login({ onDone }: { onDone: () => void }) {
     <main class="login">
       <form onSubmit={submit}>
         <Logo />
-        <h1>GATE 27</h1>
-        <p class="muted">GATE 2027 prep. One day at a time.</p>
+        <h1 class="k-title">GATE 27</h1>
+        <p class="k-meta">GATE 2027 prep. One day at a time.</p>
         <Field label="Password">
           <input type="password" autoFocus autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck={false} aria-invalid={!!err} value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} />
         </Field>
-        {err && <div class="err" role="alert">{err}</div>}
+        {err && <p class="err" role="alert">{err}</p>}
         <button class="btn primary block" disabled={busy || !pw}>{busy ? 'Signing in...' : 'Sign in'}</button>
       </form>
     </main>
   )
 }
 
-const FULLSCREEN = new Set(['q', 'mistakes'])
-const fullscreen = (tab: string, rest: string[]) => FULLSCREEN.has(tab) || (tab === 'test' && ['run', 'result'].includes(rest[0])) || (tab === 'cards' && (rest[0] === 'review' || rest[0] === 'game')) || (tab === 'learn' && rest.length >= 2 && !['course', 'sheet'].includes(rest[0]))
-
 function Shell() {
   const r = useRoute()
   const [first, ...rest] = r.parts
-  const modules = useModules()
-  const firstTab = tabs.find(t => modules.some(m => m.id === t.module && m.enabled))?.id || 'settings'
+  useModules()
+  const firstTab = tabs.find((t) => moduleEnabled(t.module))!.id
   const tab = first || firstTab
-  const hideTabs = fullscreen(tab, rest)
+  const full = isFullScreen(r.raw)
   useEffect(() => { if (!first) go(firstTab, true)
-    if (tab === 'plan' && rest[0] === 'calendar') go('calendar', true)
     // a route change must never leave the page scroll-locked (nothing locks body today; this is the safety net)
     for (const el of [document.documentElement, document.body]) { el.style.removeProperty('overflow'); el.style.removeProperty('position'); el.style.removeProperty('top') }
-    // per route: update the tab title, and park focus on <main> so keyboard/screen-reader users start at the content
-    setTimeout(() => { const h = document.querySelector('.hdr h1, .qbar h1, .r-title')?.textContent; document.title = h ? `${h} - GATE 27` : 'GATE 27'; const m = document.querySelector('main'); if (m) { m.tabIndex = -1; m.id = 'main' } }, 60)
+    // the window title is the page's h1, which may have to wait for the screen to load
+    let tries = 0
+    const t = setInterval(() => { const h = document.querySelector('.app h1')?.textContent; if (h || ++tries > 20) { document.title = h ? `${h} - GATE 27` : 'GATE 27'; clearInterval(t) } }, 100)
+    return () => clearInterval(t)
   }, [r.raw])
-  const s = useSync()
-  const screenKey = tab === 'plan' && rest[0] === 'calendar' ? 'calendar' : tab === 'practice' && rest[0] ? 'topic' : tab
-  const Screen = (screens as Record<string, { module: string; component: any }>)[screenKey]?.component
-  const required = (screens as Record<string, { module: string; component: any }>)[screenKey]?.module
-  const body = !Screen || (required && !moduleEnabled(required))
-    ? <><Header title="Not found" onBack /><main class="page"><p class="empty">This screen is unavailable.</p></main></>
-    : screenKey === 'calendar' ? <Screen parts={rest} query={r.query} />
+  const { module, component: Screen } = screens[tab] ?? {}
+  const body = !Screen || !moduleEnabled(module)
+    ? <><Header title={Screen ? 'This part is turned off' : 'Nothing here'} onBack /><main class="page"><p class="k-meta">{Screen ? 'You can turn it on in Settings.' : 'This address does not lead anywhere.'}</p></main></>
     : tab === 'plan' ? <Screen date={rest[0]} />
-    : tab === 'today' ? <Screen query={r.query} />
-    : tab === 'search' ? <Screen query={r.query} />
-    : tab === 'practice' && rest[0] ? <Screen id={rest[0]} query={r.query} />
-    : tab === 'browse' ? <Screen query={r.query} />
     : tab === 'q' ? <Screen id={rest[0]} query={r.query} />
-    : tab === 'cards' || tab === 'learn' || tab === 'test' ? <Screen parts={rest} query={r.query} />
-    : tab === 'insights' ? <Screen parts={rest} />
     : tab === 'log' ? <Screen tab={rest[0]} />
     : tab === 'dev' ? <><Header title="Animation gallery" onBack /><Screen /></>
-    : <Screen />
+    : <Screen parts={rest} query={r.query} />
   return (
-    <div class={'app' + (hideTabs ? ' notabs' : '')}>
-      <a class="skip" href="#/" onClick={(e) => { e.preventDefault(); (document.querySelector('main') as HTMLElement | null)?.focus() }}>Skip to content</a>
-      <Suspense fallback={<><Header title="Loading" /><main class="page"><div class="skeleton" /><div class="skeleton" /></main></>}>{body}</Suspense>
-      <TabBar active={tab === 'calendar' ? 'plan' : tab} hidden={hideTabs} />
+    // data-screen lets a screen's own stylesheet set its width on wide windows
+    <div class={'app' + (full ? ' notabs' : '')} data-screen={tab === 'learn' && full && rest[0] !== 'readiness' ? 'reader' : tab}>
+      <a class="skip" href="#/" onClick={(e) => { e.preventDefault(); const m = document.querySelector('main'); if (m) { m.tabIndex = -1; m.focus() } }}>Skip to content</a>
+      <Suspense fallback={<main class="page k-flush wait"><Skeleton /></main>}>{body}</Suspense>
+      <TabBar hidden={full} />
       <div class="toast-slot"><UpdateCard /><UpdatedNote /></div>
+      <Rejected />
       <Toasts />
       <VideoPlayer />
     </div>
@@ -97,7 +90,7 @@ function App() {
     })
   }, [])
   useEffect(() => { if (st === 'ready') { startSync(); startActiveTime() } }, [st])
-  if (st === 'boot') return <div class="boot"><div class="skeleton" aria-label="Loading app" /></div>
+  if (st === 'boot') return <div class="app"><main class="page k-flush wait"><Skeleton /></main></div>
   if (st === 'login') return <Login onDone={() => { enter().catch(() => setSt('ready')) }} />
   if (st === 'setup') return <Onboarding done={() => setSt('ready')} />
   return <Shell />
@@ -112,7 +105,8 @@ if (window.visualViewport) {
     const active = document.activeElement as HTMLElement | null
     const typing = active?.matches('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select') ?? false
     root.style.setProperty('--kb', kb + 'px'); root.style.setProperty('--vvh', Math.round(vv.height) + 'px')
-    root.classList.toggle('kb-open', kb > 120 || (typing && vv.height < screen.height * .75))
+    // a short window on a desktop is not a keyboard
+    root.classList.toggle('kb-open', kb > 120 || (typing && innerWidth < 1000 && vv.height < screen.height * .75))
   }
   vv.addEventListener('resize', sync); vv.addEventListener('scroll', sync)
   addEventListener('focusin', sync); addEventListener('focusout', () => setTimeout(sync, 0))
@@ -132,7 +126,7 @@ if ('serviceWorker' in navigator && !import.meta.env.DEV) {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}) })
     reg.addEventListener('updatefound', () => watch(reg.installing))
     let reloading = false
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload() } })
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; reloadWhenFree() } })
   })
 }
 void toast

@@ -1,108 +1,203 @@
+import type { ComponentChildren } from 'preact'
 import { useEffect, useState } from 'preact/hooks'
-import { doLogout, getSettings, patchSettings, exportAll, getBank, isQueued, patchModule, getVapid, addPushSubscription, removePushSubscription } from '../../api'
-import { Header, Loading, useLoad, Field, toast, Seg } from '../../ui'
-import { useModules, refreshModules } from '../../modules'
-import { usePrefs, setPrefs, getTheme, setTheme, type Prefs, type Theme } from '../../store'
+import { addPushSubscription, doLogout, exportAll, getBank, getSettings, getVapid, isQueued, patchModule, patchSettings, removePushSubscription } from '../../api'
+import { LoadError, Row, Sec, Skeleton } from '../../kit'
+import { getTheme, setPrefs, setTheme, usePrefs, type Prefs, type Theme } from '../../store'
+import { dur } from '../../tasks'
+import { Field, Header, Seg, Sheet, toast, useLoad } from '../../ui'
+import { useUnsaved } from '../../update-policy'
+import { today } from '../../util'
+import { moduleEnabled, refreshModules, useModules } from '../index'
+import { MODULE } from '../planner/Onboarding'
+import { Opener } from '../planner/TaskList'
 
-const KEYS = ['gym_start', 'gym_end', 'weekday_study_minutes', 'weekend_study_minutes', 'daily_question_goal', 'exam_date'] as const
+type Form = Record<string, string>
+const val = (e: Event) => (e.target as HTMLInputElement).value
+const GYM = ['gym_start', 'gym_end'], SCHEDULE = ['weekday_study_minutes', 'weekend_study_minutes', 'daily_question_goal', 'exam_date']
+const REMIND: [string, string][] = [['reminder_morning', 'Morning plan'], ['reminder_mistakes', 'Mistakes to redo'], ['reminder_checkin', 'Evening check-in'], ['reminder_quiet_start', 'Quiet from'], ['reminder_quiet_end', 'Quiet until']]
+/** What the server assumes for a setting that was never saved. */
+const DEFAULTS: Form = { gym_start: '', gym_end: '', weekday_study_minutes: '180', weekend_study_minutes: '300', daily_question_goal: '30', exam_date: '', score_target: '',
+  reminder_morning: '07:30', reminder_checkin: '21:30', reminder_mistakes: '19:00', reminder_quiet_start: '22:00', reminder_quiet_end: '07:00', reminder_gym_mute: '1' }
+const why = (e: any) => toast(/fetch|network|offline|timeout/i.test(e?.message ?? '') ? 'You may be offline. Try again when you are connected.' : e?.message || 'Could not save it. Try again.')
 
+function Switch({ on, set, children, about }: { on: boolean; set: (on: boolean) => void; children: ComponentChildren; about?: ComponentChildren }) {
+  return <label class="toggle"><span>{children}{about && <span class="k-meta">{about}</span>}</span><input type="checkbox" checked={on} onChange={() => set(!on)} /><i /></label>
+}
+
+/** The groups people change come first and stay open. The rest are rows that say how they are set, and open in place. */
 export default function Settings() {
+  useModules()
   const { data, error, loading, reload } = useLoad(getSettings, [])
-  const [f, setF] = useState<Record<string, string>>({})
-  const [prog, setProg] = useState('')
-  const vapid=useLoad(()=>getVapid().catch(()=>({enabled:false,public_key:null})),[])
-  const [pushState,setPushState]=useState('')
-  const [reminders,setReminders]=useState<Record<string,string>>({})
-  const prefs = usePrefs()
-  const modules = useModules()
-  const enabled = (id: string) => modules.some(m => m.id === id && m.enabled)
-  const ownerSchedule = data && !('routine_blocks' in data)
-  const [theme, setThemeState] = useState<Theme>(getTheme())
-  useEffect(() => { if (data) { setF({ gym_start: data.gym_start ?? '', gym_end: data.gym_end ?? '', weekday_study_minutes: String(data.weekday_study_minutes ?? 180),
-    weekend_study_minutes: String(data.weekend_study_minutes ?? 300), daily_question_goal: String(data.daily_question_goal ?? 30), exam_date: data.exam_date ?? '', job_applications_target: String(data.job_applications_target ?? 2), job_outreach_target: String(data.job_outreach_target ?? 2) }); setReminders({score_target:data.score_target??'',reminder_morning:data.reminder_morning??'07:30',reminder_checkin:data.reminder_checkin??'21:30',reminder_mistakes:data.reminder_mistakes??'19:00',reminder_quiet_start:data.reminder_quiet_start??'22:00',reminder_quiet_end:data.reminder_quiet_end??'07:00',reminder_gym_mute:data.reminder_gym_mute??'1'}) } }, [data])
-  if (loading || !data) return <><Header title="Settings" onBack menu={false} /><main class="page"><Loading error={error} retry={reload} /></main></>
-  const s = (k: string) => (e: Event) => setF({ ...f, [k]: (e.target as HTMLInputElement).value })
-  const save = async () => {
-    const body: Record<string, any> = {}
-    for (const k of KEYS.filter(k => ownerSchedule || !k.startsWith('gym'))) body[k] = k.endsWith('minutes') || k === 'daily_question_goal' ? +f[k] : f[k]
-    try { const r = await patchSettings(body); toast(isQueued(r) ? 'Saved offline' : 'Settings saved') } catch (e: any) { toast(e.message) }
-  }
-  const doExport = async () => {
+  const [f, setF] = useState<Form>({}), [saved, setSaved] = useState<Form>({}), [last, setLast] = useState(''), [busy, setBusy] = useState('')
+  const [open, setOpen] = useState<string>(''), [leaving, setLeaving] = useState(false)
+  useEffect(() => { if (data) { const now = Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, String(data[k] ?? v)])); setSaved(now); setF(now) } }, [data])
+  useUnsaved(Object.keys(saved).some((k) => f[k] !== saved[k]))
+  const head = <Header title="Settings" onBack />
+  if (error && !data) return <>{head}<main class="page k-flush"><LoadError error={error} retry={reload} /></main></>
+  if (loading || !data || !('exam_date' in saved)) return <>{head}<main class="page k-flush"><Skeleton rows={6} /></main></>
+
+  const gym = !('routine_blocks' in data) // the first plan has one gym slot, later ones have their own fixed hours
+  const changed = (keys: string[]) => keys.some((k) => f[k] !== saved[k])
+  const groups: Record<string, string[]> = { schedule: [...(gym ? GYM : []), ...SCHEDULE], target: ['score_target'], remind: [...REMIND.map(([k]) => k), 'reminder_gym_mute'] }
+  const set = (group: string, k: string, v: string) => { setF((x) => ({ ...x, [k]: v })); setLast(group) }
+  const input = (group: string, k: string) => ({ value: f[k], onInput: (e: Event) => set(group, k, val(e)) })
+  const save = async (group: string, done: string) => {
+    const now = Object.fromEntries(groups[group].map((k) => [k, f[k]]))
+    setBusy(group)
     try {
-      const j = await exportAll()
-      const url = URL.createObjectURL(new Blob([JSON.stringify(j, null, 2)], { type: 'application/json' }))
-      const a = document.createElement('a'); a.href = url; a.download = `gate27-export-${new Date().toISOString().slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000)
-    } catch (e: any) { toast(e.message || 'Export failed (are you online?)') }
+      const r = await patchSettings(Object.fromEntries(Object.entries(now).map(([k, v]) => [k, /_minutes$|_goal$/.test(k) ? +v : v])))
+      setSaved((x) => ({ ...x, ...now })); toast(isQueued(r) ? 'Saved offline, will sync' : done)
+    } catch (e) { why(e) }
+    setBusy('')
   }
-  const dlImages = async () => {
-    const qs = await getBank(); const imgs = [...new Set(qs.flatMap((q) => q.images))]; let n = 0
-    const worker = async () => { while (imgs.length) { const u = imgs.pop()!; try { await fetch(u) } catch { /* offline */ } setProg(`Downloading images... ${++n}/${n + imgs.length}`) } }
-    await Promise.all([worker(), worker(), worker(), worker()]); setProg('Images saved for offline use'); 
+  /** Orange only when there is something to save, and only on the group that was touched last. */
+  const saveButton = (group: string, label: string, done: string, ok = true) => {
+    const on = changed(groups[group])
+    return <button type="button" class={on && ok && (last === group || !changed(groups[last] ?? [])) ? 'btn primary' : 'btn'} disabled={!on || !ok || busy === group} onClick={() => save(group, done)}>{label}</button>
   }
+  const minutes = (k: string) => (+f[k] > 0 ? dur(+f[k]) : undefined)
+  const fold = (id: string, name: string, meta: ComponentChildren, body: () => ComponentChildren) => (
+    <div class={open === id ? 'tdy-more open' : 'tdy-more'}><Opener flat name={name} meta={meta} open={open === id} onClick={() => setOpen(open === id ? '' : id)} />{open === id && <div class="k-pad set-in">{body()}</div>}</div>
+  )
   return (
     <>
-      <Header title="Settings" onBack menu={false} />
-      <main class="page form settings-page">
-        <p class="settings-intro">Make the app fit your schedule and study style.</p>
-        {enabled('planner') && <section class="card">
-          <h2>Schedule</h2>
-          <div class="two">
-            {ownerSchedule && <Field label="Gym starts"><input type="time" value={f.gym_start} onInput={s('gym_start')} /></Field>}
-            {ownerSchedule && <Field label="Gym ends"><input type="time" value={f.gym_end} onInput={s('gym_end')} /></Field>}
-            <Field label="Weekday study (min)"><input type="number" inputMode="numeric" step="15" value={f.weekday_study_minutes} onInput={s('weekday_study_minutes')} /></Field>
-            <Field label="Weekend study (min)"><input type="number" inputMode="numeric" step="15" value={f.weekend_study_minutes} onInput={s('weekend_study_minutes')} /></Field>
-            <Field label="Daily questions"><input type="number" inputMode="numeric" min="0" max="200" value={f.daily_question_goal} onInput={s('daily_question_goal')} /><small>0 turns this goal off.</small></Field>
+      {head}
+      <main class="page k-flush set">
+        {moduleEnabled('planner') && <section>
+          <Sec title="Schedule" />
+          <div class="k-pad set-in">
+            <div class="two">
+              <Field label="Weekday study" hint={minutes('weekday_study_minutes') ?? 'In minutes'}><input type="number" inputMode="numeric" min="0" step="15" aria-label="Weekday study, in minutes" {...input('schedule', 'weekday_study_minutes')} /></Field>
+              <Field label="Weekend study" hint={minutes('weekend_study_minutes') ?? 'In minutes'}><input type="number" inputMode="numeric" min="0" step="15" aria-label="Weekend study, in minutes" {...input('schedule', 'weekend_study_minutes')} /></Field>
+              <Field label="Questions a day" hint="0 turns this off"><input type="number" inputMode="numeric" min="0" max="200" {...input('schedule', 'daily_question_goal')} /></Field>
+              <Field label="Exam date"><input type="date" {...input('schedule', 'exam_date')} /></Field>
+              {gym && <Field label="Gym from"><input type="time" {...input('schedule', 'gym_start')} /></Field>}
+              {gym && <Field label="Gym until"><input type="time" {...input('schedule', 'gym_end')} /></Field>}
+            </div>
+            {saveButton('schedule', 'Save schedule', 'Schedule saved', !!f.exam_date && SCHEDULE.slice(0, 3).every((k) => /^\d+$/.test(f[k])) && +f.daily_question_goal <= 200)}
           </div>
-          <Field label="Exam date"><input type="date" value={f.exam_date} onInput={s('exam_date')} /></Field>
-          <button class="btn primary block" onClick={save}>Save</button>
         </section>}
-        <section class="card settings-feature">
-          <h2>Appearance</h2>
-          <Seg<Theme> value={theme} onChange={(v) => { setTheme(v); setThemeState(v) }} options={[["system", "System"], ["light", "Light"], ["dark", "Dark"]]} />
-          <small class="muted">System follows your device setting.</small>
-          <label class="toggle"><span>Haptics on answers</span><input type="checkbox" checked={prefs.haptics} onChange={() => setPrefs({ haptics: !prefs.haptics })} /><i /></label>
+        <Look />
+        <Papers />
+        <section class="set-more">
+          <Sec title="More" />
+          {(moduleEnabled('learn') || moduleEnabled('practice')) && <Reading fold={fold} />}
+          {moduleEnabled('habits') && fold('remind', 'Reminders', `Morning ${f.reminder_morning}, evening ${f.reminder_checkin}`, () => <>
+            <PushButtons />
+            <div class="two">{REMIND.map(([k, l]) => <Field label={l}><input type="time" {...input('remind', k)} /></Field>)}</div>
+            <Switch on={f.reminder_gym_mute !== '0'} set={(on) => set('remind', 'reminder_gym_mute', on ? '1' : '0')}>Quiet during gym time</Switch>
+            {saveButton('remind', 'Save reminder times', 'Reminder times saved')}
+          </>)}
+          {fold('target', 'Mock score target', saved.score_target ? `${saved.score_target} of 100 marks` : 'Not set', () => <>
+            <Field label="Target marks" hint="Drawn as a line over your mock scores"><input type="number" inputMode="numeric" min="0" max="100" {...input('target', 'score_target')} /></Field>
+            {saveButton('target', 'Save target', 'Target saved', f.score_target === '' || (+f.score_target >= 0 && +f.score_target <= 100))}
+          </>)}
+          <Parts fold={fold} />
+          <Data fold={fold} />
+          {fold('account', 'This app', `Version ${__APP_VERSION__}`, () => <p class="k-meta">To install it: in Safari use Share, then Add to Home Screen. In Chrome use Install app.</p>)}
+          {moduleEnabled('learn') && <div class="tdy-more"><Row flat name="Animation gallery" meta="Every figure from the concepts, on one page" to="dev/anim" /></div>}
+          <div class="tdy-more"><button type="button" class="k-row flat" aria-haspopup="dialog" onClick={() => setLeaving(true)}><span class="k-b"><b>Sign out</b></span></button></div>
         </section>
-        {(enabled('learn') || enabled('practice')) && <details class="settings-group">
-          <summary>Reading and practice</summary>
-          {enabled('learn') && <Seg<Prefs['detail']> value={prefs.detail} onChange={(v) => setPrefs({ detail: v })} options={[['focus', 'Focus'], ['full', 'Full']]} />}
-          {enabled('learn') && <small class="muted">Focus shows short, one-idea chunks. Full shows the complete explanation. Every section also has its own Show more.</small>}
-          {enabled('practice') && <label class="toggle"><span>Show questions outside the 2027 syllabus</span><input type="checkbox" checked={prefs.showOutside} onChange={() => setPrefs({ showOutside: !prefs.showOutside })} /><i /></label>}
-          {enabled('practice') && <label class="toggle"><span>Include older papers (2000 to 2016)</span><input type="checkbox" checked={prefs.showPre2017} onChange={() => setPrefs({ showPre2017: !prefs.showPre2017 })} /><i /></label>}
-          {enabled('practice') && <label class="toggle"><span>Show timer while practising (off = no timer)</span><input type="checkbox" checked={prefs.timed} onChange={() => setPrefs({ timed: !prefs.timed })} /><i /></label>}
-          {enabled('practice') && <small class="muted">Older papers use community answers from GATE Overflow, not official keys.</small>}
-        </details>}
-        <details class="settings-group"><summary>Mock score target</summary><Field label="Target marks"><input type="number" min="0" max="100" value={reminders.score_target??''} onInput={e=>setReminders({...reminders,score_target:(e.target as HTMLInputElement).value})}/></Field><button class="btn block" onClick={()=>patchSettings({score_target:reminders.score_target}).then(()=>toast('Target saved')).catch((e:any)=>toast(e.message))}>Save target</button></details>
-        {enabled('habits') && <details class="settings-group"><summary>Reminders</summary><p class="muted">On iPhone, open this app from its Home Screen icon. In Safari, use Share → Add to Home Screen first. Then allow notifications below.</p>
-          {vapid.data?.enabled?<button class="btn primary block" onClick={async()=>{try{if(!('serviceWorker'in navigator)||!('PushManager'in window)) throw new Error('Push is unavailable on this device');const permission=await Notification.requestPermission();if(permission!=='granted') throw new Error('Notifications were not allowed');const reg=await navigator.serviceWorker.ready;const key=Uint8Array.from(atob(vapid.data.public_key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});await addPushSubscription(sub.toJSON());setPushState('Reminders enabled')}catch(e:any){setPushState(e.message)}}}>Enable reminders</button>:<p class="muted">Reminders are unavailable until VAPID keys are configured on the server.</p>}
-          {pushState&&<p role="status">{pushState}</p>}
-          {(['reminder_morning','reminder_checkin','reminder_mistakes','reminder_quiet_start','reminder_quiet_end'] as const).map(k=><Field label={k.replace('reminder_','').replace('_',' ')}><input type="time" value={reminders[k]||''} onInput={e=>setReminders({...reminders,[k]:(e.target as HTMLInputElement).value})}/></Field>)}
-          <label class="toggle"><span>Mute during gym time</span><input type="checkbox" checked={reminders.reminder_gym_mute!=='0'} onChange={e=>setReminders({...reminders,reminder_gym_mute:(e.target as HTMLInputElement).checked?'1':'0'})}/><i/></label>
-          <button class="btn block" onClick={()=>patchSettings(reminders).then(()=>toast('Reminder schedule saved')).catch((e:any)=>toast(e.message))}>Save reminder times</button>
-          <button class="btn sm" onClick={async()=>{try{const reg=await navigator.serviceWorker.ready;const sub=await reg.pushManager.getSubscription();if(sub){await removePushSubscription(sub.endpoint);await sub.unsubscribe()}setPushState('Reminders disabled')}catch(e:any){setPushState(e.message)}}}>Disable reminders</button>
-        </details>}
-        <details class="settings-group">
-          <summary>My papers</summary>
-          <Seg<Prefs['papers']> value={prefs.papers} onChange={(v) => setPrefs({ papers: v })} options={[['CS', 'CS'], ['DA', 'DA'], ['both', 'Both']]} />
-          <small class="muted">Decides which past-paper marks per paper are shown on subjects and chapters.</small>
-        </details>
-        <details class="settings-group">
-          <summary>Modules</summary>
-          {modules.filter(m => m.available).map(m => <label class="toggle"><span>{m.id[0].toUpperCase() + m.id.slice(1)}</span><input type="checkbox" checked={m.enabled} onChange={async () => { try { await patchModule(m.id, !m.enabled); await refreshModules() } catch (e: any) { toast(e.message) } }} /><i /></label>)}
-        </details>
-        <details class="settings-group">
-          <summary>Data and offline use</summary>
-          <button class="btn block" onClick={doExport}>Export all data (JSON)</button>
-          {enabled('practice') && <button class="btn block" onClick={dlImages}>Download question images for offline</button>}
-          {prog && <small class="muted">{prog}</small>}
-          {enabled('practice') && <small class="muted">Images are about 30 MB in total, so this is best done on Wi-Fi.</small>}
-        </details>
-        <details class="settings-group">
-          <summary>Account</summary>
-          {enabled('learn') && <a class="btn block" href="#/dev/anim">Animation gallery</a>}
-          <button class="btn block danger" onClick={doLogout}>Sign out</button>
-          <small class="muted">Version {__APP_VERSION__}. Install: in Safari use Share, then Add to Home Screen. In Chrome use Install app.</small>
-        </details>
       </main>
+      {leaving && <Sheet title="Sign out of this device?" onClose={() => setLeaving(false)}>
+        <p>Anything not yet synced stays on this device and syncs when you sign in again.</p>
+        <button type="button" class="btn block" onClick={doLogout}>Sign out</button>
+      </Sheet>}
     </>
   )
+}
+type Fold = (id: string, name: string, meta: ComponentChildren, body: () => ComponentChildren) => ComponentChildren
+
+// ---------- kept on this device, saved at once ----------
+function Look() {
+  const prefs = usePrefs(), [theme, set] = useState<Theme>(getTheme())
+  return <section>
+    <Sec title="Appearance" />
+    <div class="k-pad set-in">
+      <Seg<Theme> value={theme} onChange={(v) => { setTheme(v); set(v) }} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} />
+      <Switch on={prefs.haptics} set={(haptics) => setPrefs({ haptics })}>Vibrate when you answer</Switch>
+    </div>
+  </section>
+}
+function Papers() {
+  const { papers } = usePrefs()
+  return <section>
+    <Sec title="My papers" />
+    <div class="k-pad set-in">
+      {/* with one paper the sheet follows it; with both, it keeps the one that was open */}
+      <Seg<Prefs['papers']> value={papers} onChange={(v) => setPrefs(v === 'both' ? { papers: v } : { papers: v, paperView: v })} options={[['CS', 'CS'], ['DA', 'DA'], ['both', 'Both']]} />
+      <p class="k-meta">{papers === 'both' ? 'The Syllabus and Progress get a switch between the two.' : `Marks, progress and what comes next follow the ${papers} paper.`}</p>
+    </div>
+  </section>
+}
+function Reading({ fold }: { fold: Fold }) {
+  const p = usePrefs(), learn = moduleEnabled('learn'), practice = moduleEnabled('practice')
+  const now = [learn && (p.detail === 'focus' ? 'Short explanations' : 'Full explanations'), practice && (p.timed ? 'timer on' : 'timer off')].filter(Boolean).join(', ')
+  return <>{fold('reading', 'Reading and practice', now[0].toUpperCase() + now.slice(1), () => <>
+    {learn && <><Seg<Prefs['detail']> value={p.detail} onChange={(detail) => setPrefs({ detail })} options={[['focus', 'Short'], ['full', 'Full']]} />
+      <p class="k-meta">Short shows one idea at a time, Full the complete explanation. Both can be opened up while you read.</p></>}
+    {practice && <>
+      <Switch on={p.timed} set={(timed) => setPrefs({ timed })}>Show a timer while practising</Switch>
+      <Switch on={p.showPre2017} set={(showPre2017) => setPrefs({ showPre2017 })} about="2000 to 2016. Answers from GATE Overflow, not official keys">Include older papers</Switch>
+      <Switch on={p.showOutside} set={(showOutside) => setPrefs({ showOutside })}>Include questions outside the 2027 syllabus</Switch>
+    </>}
+  </>)}</>
+}
+
+// ---------- the rest ----------
+function Parts({ fold }: { fold: Fold }) {
+  const all = useModules().filter((m) => m.available), off = all.filter((m) => !m.enabled)
+  const flip = async (id: string, on: boolean) => { try { await patchModule(id, on); await refreshModules() } catch (e) { why(e) } }
+  return <>{fold('parts', 'Parts of the app', off.length ? `Off: ${off.map((m) => MODULE[m.id]?.name ?? m.id).join(', ')}` : 'All on', () => <>
+    {all.map((m) => <Switch on={m.enabled} set={(on) => void flip(m.id, on)} about={MODULE[m.id]?.about}>{MODULE[m.id]?.name ?? m.id}</Switch>)}
+    <p class="k-meta">Turning a part off hides it. Nothing is deleted.</p>
+  </>)}</>
+}
+function Data({ fold }: { fold: Fold }) {
+  const [at, setAt] = useState(''), [busy, setBusy] = useState(false)
+  const save = async () => {
+    try {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(await exportAll(), null, 2)], { type: 'application/json' }))
+      const a = document.createElement('a'); a.href = url; a.download = `gate27-export-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000)
+    } catch (e) { why(e) }
+  }
+  const images = async () => {
+    setBusy(true)
+    try {
+      const left = [...new Set((await getBank()).flatMap((q) => q.images))], all = left.length; let n = 0, lost = 0
+      const worker = async () => { while (left.length) { const u = left.pop()!; try { if (!(await fetch(u)).ok) lost++ } catch { lost++ } setAt(`${++n} of ${all} images`) } }
+      await Promise.all([worker(), worker(), worker(), worker()])
+      setAt(lost ? `${all - lost} of ${all} images saved. Try again for the rest.` : 'All images are saved on this device.')
+    } catch (e) { why(e) }
+    setBusy(false)
+  }
+  return <>{fold('data', 'Data and offline use', 'Export, question images', () => <>
+    <button type="button" class="btn" onClick={save}>Export my data</button>
+    <p class="k-meta">Everything you logged and answered, as one JSON file.</p>
+    {moduleEnabled('practice') && <><button type="button" class="btn" disabled={busy} onClick={images}>Download question images</button>
+      <p class="k-meta" role="status">{at || 'About 30 MB, so best on Wi-Fi. Questions with a figure then work offline.'}</p></>}
+  </>)}</>
+}
+
+/** Notifications of this device. The times below are for every device. */
+function PushButtons() {
+  const key = useLoad(() => getVapid().catch(() => null), []).data, [say, setSay] = useState(''), [on, setOn] = useState(false), can = 'serviceWorker' in navigator && 'PushManager' in window
+  const mine = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription()
+  useEffect(() => { if (can) mine().then((s) => setOn(!!s)).catch(() => {}) }, [])
+  const start = async () => {
+    try {
+      if ((await Notification.requestPermission()) !== 'granted') return setSay('Notifications are blocked for this app. Allow them in the settings of your browser or phone.')
+      const raw = Uint8Array.from(atob(key.public_key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
+      const sub = await (await navigator.serviceWorker.ready).pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw })
+      await addPushSubscription(sub.toJSON()); setOn(true); setSay('Reminders are on for this device.')
+    } catch (e: any) { setSay(e?.message || 'Could not turn them on. Try again.') }
+  }
+  const stop = async () => {
+    try { const sub = await mine(); if (sub) { await removePushSubscription(sub.endpoint); await sub.unsubscribe() } setOn(false); setSay('Reminders are off for this device.') } catch (e: any) { setSay(e?.message || 'Could not turn them off. Try again.') }
+  }
+  if (key === undefined) return null
+  if (!can) return <p class="k-meta">This browser cannot show reminders. On an iPhone, add the app to the Home Screen first: in Safari use Share, then Add to Home Screen.</p>
+  if (!key?.enabled) return <p class="k-meta">Reminders are not set up on the server yet. The times below are saved for when they are.</p>
+  return <><button type="button" class="btn" onClick={on ? stop : start}>{on ? 'Turn off reminders' : 'Turn on reminders'}</button>
+    <p class="k-meta" role="status">{say || 'For this device. On an iPhone, open the app from its Home Screen icon first.'}</p></>
 }

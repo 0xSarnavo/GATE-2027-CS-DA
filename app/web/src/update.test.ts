@@ -16,3 +16,9 @@ test('Later suppresses only the waiting build until a later version', () => {
   expect(updateAction(true, true, 'v2', 'v3')).toBe('card')
   expect(updateAction(true, true, null, null)).toBe('none')
 })
+
+test('an update waits while something is not saved, and comes as soon as it is', () => {
+  expect(updateAction(true, false, null, 'v2', true)).toBe('none')
+  expect(updateAction(true, false, null, 'v2', false)).toBe('apply')
+  expect(updateAction(true, true, null, 'v2', true)).toBe('card') // in a question or a test the user decides
+})

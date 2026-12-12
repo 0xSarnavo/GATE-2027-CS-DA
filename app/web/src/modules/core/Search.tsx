@@ -1,39 +1,59 @@
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { search, type SearchResults } from '../../api'
+import { Blank, LoadError, Row, Sec, Skeleton } from '../../kit'
 import { go } from '../../router'
-import { Header } from '../../ui'
+import { Header, Icon, plainText, useScreenName } from '../../ui'
 
-function Highlight({ text, q }: { text: string; q: string }) {
-  const at = text.toLowerCase().indexOf(q.toLowerCase())
-  const start = Math.max(0, at - 45), end = Math.min(text.length, Math.max(at + q.length + 45, 100))
-  const s = text.slice(start, end).replace(/\s+/g, ' ')
-  const i = at < 0 ? -1 : text.slice(start, at).replace(/\s+/g, ' ').length
-  return <>{start ? '…' : ''}{i < 0 ? s : <>{s.slice(0, i)}<b>{s.slice(i, i + q.length)}</b>{s.slice(i + q.length)}</>}{end < text.length ? '…' : ''}</>
+/** About two lines around the first match, whole words only, with the match in bold. */
+function Excerpt({ text, q }: { text: string; q: string }) {
+  const s = plainText(text).replace(/\s+/g, ' ').replace(/\^(?=[+*])/g, '') // B^+ tree -> B+ tree
+  const at = s.toLowerCase().indexOf(q.toLowerCase()), hit = Math.max(0, at)
+  const start = hit > 50 ? s.indexOf(' ', hit - 40) + 1 : 0
+  const far = hit + q.length + 80, more = far < s.length
+  const end = more ? Math.max(hit + q.length, s.lastIndexOf(' ', far)) : s.length
+  return <>{start > 0 && '…'}{at < 0 ? s.slice(start, end) : <>{s.slice(start, at)}<b>{s.slice(at, at + q.length)}</b>{s.slice(at + q.length, end)}</>}{more && '…'}</>
 }
+/** Subject of a chapter, from its id. */
+const Subject = ({ id }: { id: string }) => <>{useScreenName('syllabus/' + id.split('.')[0])}</>
 
 export default function Search({ query }: { query: URLSearchParams }) {
-  const initial = query.get('q') ?? ''
-  const [q, setQ] = useState(initial), [results, setResults] = useState<SearchResults | null>(null)
-  const [state, setState] = useState(initial.trim().length >= 2 ? 'Searching…' : '')
-  useEffect(() => { if (initial !== q) setQ(initial) }, [initial])
+  const asked = query.get('q') ?? ''
+  const [q, setQ] = useState(asked)
+  const [found, setFound] = useState<{ q: string; r: SearchResults } | null>(null)
+  const [error, setError] = useState('')
+  const [again, retry] = useState(0)
+  const box = useRef<HTMLInputElement>(null), wrote = useRef(asked)
+  const term = q.trim(), short = term.length < 2
+  // a search from the rail, or Back, changes the address; our own change of the address is not news
+  useEffect(() => { if (asked !== wrote.current) { wrote.current = asked; setQ(asked) } }, [asked])
+  useEffect(() => { box.current?.focus() }, [])
   useEffect(() => {
     let live = true
     const timer = setTimeout(() => {
-      go('search' + (q ? '?q=' + encodeURIComponent(q) : ''), true)
-      if (q.trim().length < 2) { setResults(null); setState(''); return }
-      setState('Searching…')
-      search(q.trim()).then(r => { if (live) { setResults(r); setState('') } }).catch(() => { if (live) { setResults(null); setState('Offline. Try again.')}})
+      if (wrote.current !== q) { wrote.current = q; go('search' + (q ? '?q=' + encodeURIComponent(q) : ''), true) }
+      setError('')
+      if (short) { setFound(null); return }
+      search(term).then((r) => { if (live) setFound({ q: term, r }) }).catch((e) => { if (live) { setFound(null); setError(e?.message || 'Failed to load') } })
     }, 200)
     return () => { live = false; clearTimeout(timer) }
-  }, [q])
-  const groups = results ? [
-    ['Chapters', results.chapters.map(x => ({ key: x.id, title: x.name, snippet: '', route: 'learn/' + x.id }))],
-    ['Concepts', results.concepts.map(x => ({ key: x.topic_id + '/' + x.atom_id, title: x.name, snippet: x.snippet || x.topic_name, route: `learn/${x.topic_id}/${x.atom_id}` }))],
-    ['Questions', results.questions.map(x => ({ key: x.id, title: x.topic_name, snippet: x.snippet, route: 'q/' + x.id }))],
-  ] as const : []
-  return <><Header title="Search" sub="Find a chapter, concept or question." onBack menu={false} />
-    <main class="page search-page">
-      <input type="search" aria-label="Search" placeholder="Search" autoFocus value={q} onInput={e => { setQ((e.target as HTMLInputElement).value); setState('Searching…') }} />
-      {q.trim().length < 2 ? <p class="muted">Type at least 2 letters.</p> : state ? <p class="muted" role="status">{state}</p> : groups.every(([, items]) => !items.length) ? <p class="muted">No matches.</p> : groups.map(([heading, items]) => items.length > 0 && <section><h2>{heading}</h2><ul class="list card">{items.map(item => <li key={item.key}><button class="lrow col" onClick={() => go(item.route)}><b><Highlight text={item.title} q={q.trim()} /></b>{item.snippet && <small><Highlight text={item.snippet} q={q.trim()} /></small>}</button></li>)}</ul></section>)}
-    </main></>
+  }, [q, again])
+  const r = found?.r
+  return <>
+    <Header title="Search" onBack />
+    <main class="page k-flush search">
+      <div class="k-pad search-box"><input ref={box} type="search" aria-label="Search chapters, concepts, questions" placeholder="Search chapters, concepts, questions" enterkeyhint="search" autocomplete="off" value={q} onInput={(e) => setQ(e.currentTarget.value)} />
+        {q && <button class="icon-btn" aria-label="Clear" onClick={() => { setQ(''); box.current?.focus() }}><Icon.close size={20} /></button>}</div>
+      <div aria-live="polite" aria-busy={!short && found?.q !== term && !error}>
+        {short ? <Blank>Type two letters or more.</Blank>
+          : error ? <LoadError error={error} retry={() => retry((n) => n + 1)} />
+          : !r ? <Skeleton rows={5} />
+          : !r.chapters.length && !r.concepts.length && !r.questions.length ? <Blank>Nothing found for "{found!.q}".</Blank>
+          : <>
+            {r.chapters.length > 0 && <section><Sec title="Chapters" />{r.chapters.map((x) => <Row flat key={x.id} name={x.name} meta={x.parent_id ? <Subject id={x.id} /> : undefined} to={'syllabus/' + x.id} />)}</section>}
+            {r.concepts.length > 0 && <section><Sec title="Concepts" />{r.concepts.map((x) => <Row flat key={x.topic_id + x.atom_id} name={x.name} meta={x.topic_name} to={`learn/${x.topic_id}/${x.atom_id}`} />)}</section>}
+            {r.questions.length > 0 && <section class="search-q"><Sec title="Questions" />{r.questions.map((x) => <Row flat key={x.id} name={<Excerpt text={x.snippet} q={found!.q} />} meta={x.topic_name} to={'q/' + x.id} />)}</section>}
+          </>}
+      </div>
+    </main>
+  </>
 }

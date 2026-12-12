@@ -1,489 +1,301 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { useActiveStudy } from '../../active-time'
-import { getTopics, getConcepts, getConceptProgress, setConcept, getBlueprint, getExplainer, getCards, getNote, putNote, getMastery, getMistakes, getBookmarks, getBank, isQueued, getPrereqs, getReadiness, submitReadiness } from '../../api'
-import type { ReadinessResult } from '../../api'
-import { Header, Loading, useLoad, Bar, Icon, Empty, toast, CopySearch, Sheet } from '../../ui'
+import { getAttempts, getBank, getBlueprint, getBookmarks, getCards, getConceptProgress, getConcepts, getExplainer, getMastery, getMistakes, getNote, getNotes, getPrereqs, getReadiness, getTopics, getVideosForConcept, isQueued, patchCache, putNote, setConcept, submitReadiness, type Prereq, type ReadinessResult } from '../../api'
+import { AnimPlayer, ConceptBody, type ExplainerFile, type Scene } from '../../anim'
+import { Blank, Box, Cells, LoadError, Row, Skeleton } from '../../kit'
 import { Layered, Md } from '../../md'
-import { ConceptBody } from '../../anim'
-import type { ExplainerFile, Scene } from '../../anim'
-import { usePrefs, setPrefs } from '../../store'
-import { go, back as navBack, setTopicParents } from '../../router'
-import { cx } from '../../util'
-import { startSession, setQueue } from '../../queue'
-import { subtreeIds, aggregate, qLabel } from '../practice/Practice'
-import { useWeight, WChip, SortToggle, WFootnote } from '../../weight'
-import { byEase } from '../practice/path'
-import { useModules } from '../index'
-import { DoubtButton } from '../insights/DoubtButton'
-import type { Topic } from '../../types'
-import { VideoCatalog, VideoCourse, ConceptVideos } from './VideoCatalog'
+import { setQueue, startSession } from '../../queue'
+import { go } from '../../router'
+import { setPrefs, usePrefs } from '../../store'
+import { useUnsaved } from '../../update-policy'
+import type { Concept, Topic } from '../../types'
+import { Header, Sheet, toast, useLoad, useMedia } from '../../ui'
+import { arr, cx } from '../../util'
+import { moduleEnabled, useModules } from '../index'
+import { afterReading } from '../practice/path'
+import { qLabel, typeName } from '../practice/Practice'
+import { Go, Txt } from '../syllabus/data'
+import { AskRows, DoubtForm, type About } from './Help'
+import { onward } from './onward'
+import { ClipRows, VideoCourse } from './VideoCatalog'
 
-/** Learn: Subject -> Chapter -> Concept. Concepts are the blueprint atoms of a chapter. */
+/** The concept reader, and the pages around it. Subjects and chapters themselves live in the Syllabus. */
 export default function Learn({ parts }: { parts: string[]; query: URLSearchParams }) {
-  const [a, b] = parts
-  if (!a) return <LearnHome />
-  if (a === 'bookmarks') return <Bookmarks />
+  const [a, b = ''] = parts
+  if (a === 'bookmarks') return <Saved />
   if (a === 'notes') return <NotesList />
-  if (a === 'sheet') return <RevisionSheet subject={b || ''} />
-  if (a === 'course') return <VideoCourse subject={b || ''} />
-  if (a === 'readiness') return <ReadinessPage chapter={b || ''} />
-  if (b) return <ConceptPage topic={a} atom={b} />
-  return <TopicLearn id={a} />
+  if (a === 'sheet') return <RevisionSheet subject={b} />
+  if (a === 'course') return <VideoCourse subject={b} />
+  if (a === 'readiness') return <ReadinessPage key={b} chapter={b} />
+  return <ConceptPage key={a} topic={a} atom={b} />
 }
 
-function useLearnData() {
-  const topics = useLoad(getTopics, [])
-  useEffect(() => {
-    if (topics.data) {
-      const parents = new Map(topics.data.map((t) => [t.id, t.parent_id]))
-      setTopicParents((id) => parents.get(id))
-    }
-  }, [topics.data])
-  const concepts = useLoad(getConcepts, [])
-  const prog = useLoad(getConceptProgress, [])
-  const kids = useMemo(() => aggregate(topics.data ?? [], undefined, undefined).kids, [topics.data])
-  const stat = (id: string) => {
-    const ids = subtreeIds(kids, id)
-    const cs = (concepts.data?.items ?? []).filter((c) => ids.has(c.topic_id))
-    return { total: cs.length, got: cs.filter((c) => prog.data?.get(c.topic_id + '/' + c.atom_id) === 'got_it').length }
-  }
-  /** first concept (in list order) inside a subtree that is not learned yet */
-  const nextIn = (id: string) => {
-    const ids = subtreeIds(kids, id)
-    return (concepts.data?.items ?? []).find((c) => ids.has(c.topic_id) && prog.data?.get(c.topic_id + '/' + c.atom_id) !== 'got_it')
-  }
-  return { topics, concepts, prog, kids, stat, nextIn, loading: topics.loading }
+// ---------- the reader ----------
+/** The foundation this concept leans on most, by its words; else the chapter's first one. */
+function basicsFor(words: string, foundations: Prereq[]) {
+  const w = words.toLowerCase()
+  const id = /derivat|differentiab|slope|l.h[oô]pital/.test(w) ? 'found.derivatives'
+    : /sin|cos|tan|trig/.test(w) ? 'found.trig'
+    : /log|exponent|growth|e\^/.test(w) ? 'found.explog'
+    : /series|sum|taylor/.test(w) ? 'found.series'
+    : /matrix|vector/.test(w) ? 'found.vectors_matrices'
+    : /limit|continu/.test(w) ? 'found.limits_intuition'
+    : /factor|fraction|equation/.test(w) ? 'found.algebra' : ''
+  return foundations.find((p) => p.id === id) ?? foundations[0]
 }
 
-/** The one big card at the top of a Learn screen. */
-function ContinueCard({ eyebrow, title, line, cta, onGo, pct, progress, primary = true }: { eyebrow: string; title: string; line?: string; cta: string; onGo: () => void; pct?: number; progress?: string; primary?: boolean }) {
-  return (
-    <section class="card cont" aria-label={eyebrow}>
-      <small>{eyebrow}</small>
-      <h2>{title}</h2>
-      {line && <p class="muted"><Md text={line} /></p>}
-      {pct !== undefined && <div class="ucard-s"><Bar pct={pct} label="Concepts learned" /><small>{progress}</small></div>}
-      <button class={cx('btn block', primary && 'primary')} onClick={onGo}>{cta}</button>
-    </section>
-  )
-}
+type Panel = 'concepts' | 'help' | 'basics' | 'videos' | 'doubt'
 
-function LearnHome() {
-  const d = useLearnData()
-  const w = useWeight(); const { sortW } = usePrefs()
-  const mastery = useLoad(() => getMastery().catch(() => null), [])
-  const roots = d.kids.get(null) ?? []
-  const groups = (['shared', 'cs', 'da', 'ga'] as const).map((sc) => { const ts = roots.filter((t) => t.scope === sc); return [sc, sortW ? [...ts].sort((a, b) => w.score(b.id, true) - w.score(a.id, true)) : ts] as const }).filter(([, ts]) => ts.length)
-  const sn = mastery.data?.study_next
-  const foundations = (d.kids.get('found') ?? []).filter((t) => d.concepts.data?.items.some((c) => c.topic_id === t.id))
-  const firstFoundation = foundations.find((t) => d.stat(t.id).got < d.stat(t.id).total) ?? foundations[0]
-  const openConcepts = (d.concepts.data?.items ?? []).filter((c) => d.prog.data?.get(c.topic_id + '/' + c.atom_id) !== 'got_it')
-  const first = foundations.map((t) => openConcepts.find((c) => c.topic_id === t.id)).find(Boolean) ?? openConcepts[0]
-  const next = sn ? { topic: sn.topic_id as string, atom: sn.atom_id as string, name: sn.atom_name as string, where: sn.topic_name as string } : first ? { topic: first.topic_id, atom: first.atom_id, name: first.name, where: d.topics.data?.find((t) => t.id === first.topic_id)?.name ?? '' } : null
-  return (
-    <>
-      <Header title="Learn" sub="Concept, then a question." />
-      <main class="page">
-        {next && <ContinueCard eyebrow="Up next" title={next.name} line={next.where} cta="Start concept" onGo={() => go(`learn/${next.topic}/${next.atom}`)} />}
-        {foundations.length > 0 && <section class="foundation-overview" aria-label="Foundations">
-          <span class="section-kicker">Build your base</span>
-          <h2>Foundations</h2>
-          <p>Short lessons to make the GATE chapters easier.</p>
-          <button class={cx('btn', !next && 'primary')} onClick={() => go('learn/' + firstFoundation.id)}>{next ? 'Open foundations' : d.stat(firstFoundation.id).got === d.stat(firstFoundation.id).total ? 'Review foundations' : 'Start with ' + firstFoundation.name}<Icon.chev size={18} /></button>
-          <details class="reveal-list">
-            <summary>Browse all {foundations.length} foundation topics</summary>
-            <ol class="foundation-path">{foundations.map((t, i) => <li><button onClick={() => go('learn/' + t.id)}><span class="foundation-node">{i + 1}</span><b>{t.name}</b><Icon.chev size={18} /></button></li>)}</ol>
-          </details>
-        </section>}
-        {d.loading ? <Loading error={d.topics.error} retry={d.topics.reload} /> : groups.map(([sc, ts]) => (
-          <section class="subj" aria-label={SCOPE_LABEL[sc]}>
-            <h2 class="subj-h"><i /> {SCOPE_LABEL[sc]}</h2>
-            <ul class={'list card u-' + sc}>
-              {ts.map((t) => {
-                const s = d.stat(t.id), n = (d.kids.get(t.id) ?? []).length
-                return (
-                  <li><button class="lrow col" onClick={() => go('learn/' + t.id)}>
-                    <span class="row between gap"><b>{t.name}{s.total > 0 && s.got >= s.total && <span class="crown inl" role="img" aria-label="All concepts learned"><Icon.crown size={18} /></span>}</b><small>{s.got} of {s.total} learned</small></span>
-                    <Bar pct={s.total ? s.got / s.total : 0} label={`${t.name} concepts learned`} />
-                    <span class="row gap wrap"><small>{n} chapter{n === 1 ? '' : 's'}</small><WChip w={w} id={t.id} root /></span>
-                  </button></li>
-                )
-              })}
-            </ul>
-          </section>
-        ))}
-        <div class="more-links">
-          <button class="btn sm" onClick={() => go('learn/notes')}>My notes</button>
-          <button class="btn sm" onClick={() => go('learn/bookmarks')}>Saved questions</button>
-          {w.ready && <SortToggle />}
-        </div>
-        <WFootnote w={w} />
-      </main>
-    </>
-  )
-}
-const SCOPE_LABEL: Record<string, string> = { shared: 'Common to both papers', cs: 'Computer Science', da: 'Data Science and AI', ga: 'General Aptitude' }
-
-function TopicLearn({ id }: { id: string }) {
-  const d = useLearnData()
-  const w = useWeight(); const { sortW } = usePrefs()
-  const t = d.topics.data?.find((x) => x.id === id)
-  const chapters = sortW ? [...(d.kids.get(id) ?? [])].sort((a, b) => w.score(b.id, false) - w.score(a.id, false)) : (d.kids.get(id) ?? [])
-  if (d.loading) return <><Header title="Learn" onBack={() => go('learn')} /><main class="page"><Loading error={d.topics.error} retry={d.topics.reload} /></main></>
-  if (!t) return <><Header title="Not found" onBack={() => go('learn')} /><main class="page"><Empty art="empty" title="Topic not found" /></main></>
-  if (chapters.length) {
-    if (id === 'found') {
-      const available = d.concepts.data ? chapters.filter((c) => d.concepts.data!.items.some((atom) => atom.topic_id === c.id)) : chapters
-      return <><Header title="Foundations" onBack={() => go('learn')} sub="Build the basics in short chapters." /><main class="page"><ol class="foundation-path">{available.map((c, i) => <li><button onClick={() => go('learn/' + c.id)}><span class="foundation-node">{i + 1}</span><b>{c.name}</b><Icon.chev size={18} /></button></li>)}</ol></main></>
-    }
-    const nx = d.nextIn(id), s = d.stat(id)
-    const nxChapter = nx && chapters.find((c) => subtreeIds(d.kids, c.id).has(nx.topic_id))
-    return (
-      <>
-        <Header title={t.name} onBack={() => go('learn')} sub="Pick a chapter to read." />
-        <main class={'page u-' + t.scope}>
-          {nx && nxChapter
-            ? <ContinueCard eyebrow="Up next" title={nx.name} line={nxChapter.name} cta="Continue" onGo={() => go(`learn/${nx.topic_id}/${nx.atom_id}`)} pct={s.total ? s.got / s.total : 0} progress={`${s.got} of ${s.total} learned`} />
-            : <ContinueCard eyebrow="Subject complete" title={`You have learned every ${t.name} concept`} cta={`Practise ${t.name}`} onGo={() => go('practice/' + id)} />}
-          <ul class="list card">
-            {chapters.map((c) => { const cs = d.stat(c.id); return (
-              <li><button class="lrow col" onClick={() => go('learn/' + c.id)}>
-                <span class="row between gap"><b>{c.name}</b><small>{cs.got} of {cs.total} learned</small></span>
-                <Bar pct={cs.total ? cs.got / cs.total : 0} label={`${c.name} concepts learned`} />
-                <span><WChip w={w} id={c.id} root={false} /></span>
-              </button></li>
-            ) })}
-          </ul>
-          <div class="more-links">
-            <button class="btn sm" onClick={() => go('learn/course/' + id)}>Video course</button>
-            <button class="btn sm" onClick={() => go('practice/' + id)}>Practise {t.name}</button>
-            {w.ready && <SortToggle />}
-          </div>
-          <WFootnote w={w} />
-        </main>
-      </>
-    )
-  }
-  return <ChapterPage topic={t} parent={d.topics.data?.find((x) => x.id === t.parent_id)} concepts={(d.concepts.data?.items ?? []).filter((c) => c.topic_id === id)} prog={d.prog.data} />
-}
-
-type CTab = 'concepts' | 'notes' | 'videos'
-const CTABS: [CTab, string][] = [['concepts', 'Concepts'], ['notes', 'Notes'], ['videos', 'Videos']]
-
-function ChapterPage({ topic, parent, concepts, prog }: { topic: Topic; parent?: Topic; concepts: { topic_id: string; atom_id: string; name: string; one_line: string; has_card: boolean }[]; prog?: Map<string, string> }) {
-  const id = topic.id
-  const modules = useModules()
-  const mastery = useLoad(() => getMastery().catch(() => null), [])
-  const prereqs = useLoad(() => getPrereqs(id).catch(() => null), [id])
-  const readiness = useLoad(() => getReadiness(id).catch(() => null), [id])
-  const [tab, setTab] = useState<CTab>('concepts')
-  const done = (c: { topic_id: string; atom_id: string }) => prog?.get(c.topic_id + '/' + c.atom_id) === 'got_it'
-  const got = concepts.filter(done).length
-  const next = concepts.find((c) => !done(c))
-  const practiceOn = modules.some((m) => m.id === 'practice' && m.enabled)
-  const checkPrimary = !!readiness.data?.available && readiness.data.latest?.correct !== readiness.data.latest?.total
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
-  const onKey = (e: KeyboardEvent, i: number) => {
-    const k = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : -1
-    if (k < 0) return
-    e.preventDefault(); const j = (k + CTABS.length) % CTABS.length; setTab(CTABS[j][0]); tabRefs.current[j]?.focus()
-  }
-  return (
-    <>
-      <Header title={topic.name} onBack={() => go(parent ? 'learn/' + parent.id : 'learn')} sub="Read each concept, then try a question." />
-      <main class={'page u-' + topic.scope}>
-        {topic.scope !== 'foundation' && !!(prereqs.data?.foundations.length || prereqs.data?.chapters.length) && <section class="card before-start">
-          <h2>Before you start</h2><p class="muted">Check the basics you will use here.</p>
-          <div class="prereq-chips">{[...(prereqs.data?.foundations ?? []), ...(prereqs.data?.chapters ?? [])].map(p => { const checked = readiness.data?.latest?.prerequisites.find(x => x.id === p.id); const ready = checked ? checked.ready : p.ready; return <button class={cx('prereq-chip', ready && 'ready')} onClick={() => go('learn/' + p.id)}>{ready ? '✓' : '○'} {p.name} · {ready ? 'ready' : 'needs work'}</button> })}</div>
-          {readiness.data?.available && <button class={cx('btn block', checkPrimary && 'primary')} onClick={() => go('learn/readiness/' + id)}>Readiness check (2 min)</button>}
-          {!readiness.data?.available && <small class="muted">Readiness check coming soon.</small>}
-        </section>}
-        {topic.scope === 'foundation' && concepts.length === 0 && <section class="card"><h2>Coming soon</h2><p class="muted">The explainer and practice path for this foundation are being prepared.</p></section>}
-        {concepts.length > 0 && (next
-          ? <ContinueCard eyebrow={got ? 'Up next' : 'Start here'} title={next.name} line={next.one_line} cta={got ? 'Continue' : 'Start'} onGo={() => go(`learn/${id}/${next.atom_id}`)} pct={got / concepts.length} progress={`${got} of ${concepts.length} learned`} primary={!checkPrimary} />
-          : <ContinueCard eyebrow="Chapter complete" title="You have learned every concept here" cta={practiceOn ? 'Practise this chapter' : 'Review concepts'} onGo={() => practiceOn ? go('practice/' + id) : setTab('concepts')} pct={1} progress={`${got} of ${concepts.length} learned`} primary={!checkPrimary} />)}
-        <div class="tabs-seg" role="tablist" aria-label="Chapter sections">
-          {CTABS.map(([k, l], i) => <button ref={(el) => { tabRefs.current[i] = el }} role="tab" id={`ct-${k}`} aria-selected={tab === k} aria-controls={`cp-${k}`} tabIndex={tab === k ? 0 : -1} class={cx(tab === k && 'on')} onKeyDown={(e) => onKey(e, i)} onClick={() => setTab(k)}>{l}</button>)}
-        </div>
-        <div role="tabpanel" id={`cp-${tab}`} aria-labelledby={`ct-${tab}`} class="tabpanel">
-          {tab === 'concepts' && (concepts.length === 0 ? topic.scope === 'foundation' ? null : <Empty art="empty" title="No concepts yet">This chapter has no concept notes yet. Practise it directly.</Empty> : (
-            <>
-              <ul class="list card">
-                {concepts.map((c, i) => { const ok = done(c); const sc = mastery.data?.items?.find((x: any) => x.topic_id === id && x.atom_id === c.atom_id)?.score ?? 0; return (
-                  <li><button class="lrow col" onClick={() => go(`learn/${id}/${c.atom_id}`)}>
-                    <span class="row gap"><span class={cx('mark', ok ? 'ok' : 'none')} aria-label={ok ? 'Learned' : 'Not learned yet'}>{ok ? '✓' : i + 1}</span><b class="grow">{c.name}</b>{sc > 0 && <small>{sc}% mastered</small>}<Icon.chev size={18} /></span>
-                    <small class="concept-line"><Md text={c.one_line} /></small>
-                  </button></li>
-                ) })}
-              </ul>
-              {practiceOn && <button class="btn block" onClick={() => go('practice/' + id)}>Practise this chapter</button>}
-            </>
-          ))}
-          {tab === 'notes' && <NotesTab topic={topic} />}
-          {tab === 'videos' && <VideoCatalog topic={id} />}
-        </div>
-      </main>
-    </>
-  )
-}
-
-function ReadinessPage({ chapter }: { chapter: string }) {
-  const check = useLoad(() => getReadiness(chapter), [chapter])
-  const prereqs = useLoad(() => getPrereqs(chapter), [chapter])
-  const concepts = useLoad(() => getConcepts().catch(() => ({ items: [], chapters: [] })), [])
-  const progress = useLoad(() => getConceptProgress().catch(() => new Map<string, string>()), [])
-  const [answers, setAnswers] = useState<Record<string, string>>({})
-  const [result, setResult] = useState<ReadinessResult | null>(null)
-  const [busy, setBusy] = useState(false)
-  const names = new Map([...(prereqs.data?.foundations ?? []), ...(prereqs.data?.chapters ?? [])].map(p => [p.id, p.name]))
-  const openPrereq = (id: string) => {
-    const first = concepts.data?.items.find(c => c.topic_id === id && progress.data?.get(`${id}/${c.atom_id}`) !== 'got_it')
-    go(first ? `learn/${id}/${first.atom_id}` : `learn/${id}`)
-  }
-  const submit = async () => {
-    setBusy(true)
-    try { const r = await submitReadiness(chapter, answers); if (isQueued(r)) toast('Check queued. Reopen when online for results.'); else setResult(r) }
-    catch (e: any) { toast(e.message || 'Could not check answers') }
-    setBusy(false)
-  }
-  return <><Header title="Readiness check" onBack={() => go('learn/' + chapter)} sub="A few quick questions on the basics." /><main class="page readiness-page">
-    {check.loading ? <Loading error={check.error} retry={check.reload} /> : !check.data?.available ? <Empty art="empty" title="Coming soon">This chapter’s readiness check is being prepared.</Empty> : result ? <>
-      <section class="card"><h2>{result.correct} of {result.total} correct</h2><p class="muted">Here is what to do before the chapter.</p></section>
-      {result.prerequisites.some(p => !p.ready) && <section><h2>Do these first</h2><ul class="list card">{result.prerequisites.filter(p => !p.ready).map(p => <li><button class="lrow" onClick={() => openPrereq(p.id)}>{names.get(p.id) ?? p.id}<Icon.chev size={18} /></button></li>)}</ul></section>}
-      <ul class="list card">{result.questions.map(q => <li class="readiness-feedback"><b>{q.correct ? '✓' : '○'} {names.get(q.tests) ?? q.tests}</b><small>{q.explain}</small></li>)}</ul>
-      <button class="btn primary block" onClick={() => go('learn/' + chapter)}>{result.correct === result.total ? 'Start chapter' : 'Skip, I’m ready'}</button>
-    </> : <>
-      {check.data.questions.map((q, i) => <fieldset class="card readiness-question"><legend>{i + 1}. <Md text={q.stem} /></legend>
-        {q.type === 'MCQ' ? q.options?.map((option, k) => { const key = typeof option === 'string' ? String.fromCharCode(65 + k) : option.key; return <label class="readiness-option"><input type="radio" name={q.id} checked={answers[q.id] === key} onChange={() => setAnswers({ ...answers, [q.id]: key })} /><span>{key}. <Md text={typeof option === 'string' ? option : option.text} /></span></label> }) : <input aria-label={`Answer to question ${i + 1}`} type="number" inputMode="decimal" value={answers[q.id] ?? ''} onInput={e => setAnswers({ ...answers, [q.id]: (e.target as HTMLInputElement).value })} />}
-      </fieldset>)}
-      <button class="btn primary block" disabled={busy || check.data.questions.some(q => !String(answers[q.id] ?? '').trim())} onClick={submit}>{busy ? 'Checking…' : 'Check answers'}</button>
-      <button class="btn block" onClick={() => go('learn/' + chapter)}>Skip, I’m ready</button>
-    </>}
-  </main></>
-}
-
-/** "Explain simply" switch, remembered on this device (store.ts keeps it in localStorage with try/catch). */
-export function SimpleToggle() {
-  const { simple } = usePrefs()
-  return <label class="toggle compact simple-tg"><span>Explain simply</span><input type="checkbox" checked={simple} onChange={() => setPrefs({ simple: !simple })} /><i /></label>
-}
-
-function NotesTab({ topic }: { topic: Topic }) {
-  const id = topic.id
-  const bp = useLoad(() => getBlueprint(id).catch(() => null), [id])
-  const ex = useLoad(() => getExplainer(id).catch(() => null), [id])
-  const cards = useLoad(() => getCards(id).catch(() => []), [id])
-  const w = useWeight()
-  const { simple } = usePrefs()
-  const [peek, setPeek] = useState(false)
-  const note = (ex.data as ExplainerFile | null | undefined)?.chapter_note
-  const formulas = (cards.data ?? []).filter((c) => (c.tags ?? []).includes('formula'))
-  const showSimple = !!note?.simple && (simple || peek)
-  return (
-    <div class="notes-tab">
-      {note?.simple && <SimpleToggle />}
-      {note ? (
-        <>
-          {showSimple && <aside class="cr-simple"><h3>In simple words</h3><Md text={note.simple} /></aside>}
-          <section class="plain"><h2>What this chapter is about</h2><Md text={note.about} />
-            {note.simple && !simple && <button type="button" class="cr-link" aria-expanded={peek} onClick={() => setPeek(!peek)}>{peek ? 'Hide simpler version' : 'Simpler'}</button>}
-          </section>
-          {note.concept_map && note.concept_map.length > 0 && (
-            <section class="plain"><h2>Concepts, in the order to learn them</h2>
-              <ol class="cmap">{note.concept_map.map((c) => <li><button type="button" onClick={() => go(`learn/${id}/${c.atom_id}`)}><b><Md text={c.title} /></b>{c.one_line && <small><Md text={c.one_line} /></small>}</button></li>)}</ol>
-            </section>
-          )}
-          {note.gate_patterns && note.gate_patterns.length > 0 && (
-            <section class="plain"><h2>How GATE tests it</h2>
-              <ul class="cr-list">{note.gate_patterns.map((p) => <li><Md text={p} /></li>)}</ul>
-              <WChip w={w} id={id} root={false} />
-            </section>
-          )}
-        </>
-      ) : bp.data?.summary_md ? <section class="plain"><h2>Chapter note</h2><Layered focus={bp.data.summary_md} full={bp.data.summary_full_md} class="concept" /></section> : null}
-      {formulas.length > 0 && (
-        <section class="plain" aria-label="Formula sheet"><h2>Formula sheet</h2>
-          <dl class="formulas">{formulas.map((c) => <div><dt><Md text={c.front} /></dt><dd><Md text={c.back} /></dd></div>)}</dl>
-        </section>
-      )}
-      <NoteEditor topic={id} />
-      <div class="more-links"><DoubtButton refType="chapter" refId={id} /><button class="btn sm" onClick={() => go(`learn/sheet/${topic.subject_id}`)}>Print revision sheet</button></div>
-    </div>
-  )
-}
-
-function NoteEditor({ topic }: { topic: string }) {
-  const n = useLoad(() => getNote(topic).catch(() => ''), [topic])
-  const [v, setV] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const val = v ?? n.data ?? ''
-  const save = async () => { setBusy(true); try { const r = await putNote(topic, val); toast(isQueued(r) ? 'Note saved offline' : 'Note saved') } catch (e: any) { toast(e.message || 'Could not save note') } setBusy(false) }
-  return (
-    <section class="plain" aria-label="My notes">
-      <h2>My notes</h2>
-      <label class="sr" for={'note-' + topic}>My notes for this chapter</label>
-      <textarea id={'note-' + topic} rows={4} value={val} placeholder="Tricks, mistakes to avoid, formulas you keep forgetting. Supports $math$." onInput={(e) => setV((e.target as HTMLTextAreaElement).value)} />
-      {val.trim() && <div class="note-preview"><small class="muted">Preview</small><Md text={val} /></div>}
-      <button class="btn sm block note-save" disabled={busy || v === null || v === (n.data ?? '')} onClick={save}>{busy ? 'Saving...' : 'Save note'}</button>
-    </section>
-  )
-}
-
-/** Concept reader: full screen, one concept at a time. Focus = idea, animation, first example, check yourself. "Go deeper" opens the rest. */
+/** Full screen, one concept at a time: idea, figure, worked example, check, and one button that goes on to its questions. */
 function ConceptPage({ topic, atom }: { topic: string; atom: string }) {
   useActiveStudy(topic)
-  const topics = useLoad(getTopics, [])
-  useEffect(() => {
-    if (topics.data) {
-      const parents = new Map(topics.data.map((t) => [t.id, t.parent_id]))
-      setTopicParents((id) => parents.get(id))
-    }
-  }, [topics.data])
-  const bp = useLoad(() => getBlueprint(topic).catch(() => null), [topic])
-  const ex = useLoad(() => getExplainer(topic).catch(() => null), [topic])
-  const prog = useLoad(getConceptProgress, [])
-  const bank = useLoad(() => getBank().catch(() => []), [])
-  const mastery = useLoad(() => getMastery().catch(() => null), [])
-  const prereqs = useLoad(() => getPrereqs(topic).catch(() => null), [topic])
-  const concepts = useLoad(() => getConcepts().catch(() => ({ items: [], chapters: [] })), [])
-  const [refresher, setRefresher] = useState(false)
-  const modules = useModules()
-  const dots = useRef<HTMLDivElement>(null)
-  const t = topics.data?.find((x) => x.id === topic)
-  const atoms = bp.data?.atoms ?? []
-  const idx = atoms.findIndex((a) => a.id === atom)
-  const c = idx >= 0 ? atoms[idx] : undefined
-  const status = prog.data?.get(topic + '/' + atom)
-  const file = ex.data as ExplainerFile | null | undefined
-  const card = file?.cards.find((k) => k.atom_id === atom)
-  const scenes: Record<string, Scene> = Object.fromEntries((file?.scenes ?? []).map((s) => [s.id, s]))
-  const anySimple = !!file?.cards.some((k) => k.simple)
-  const qs = (bank.data ?? []).filter((q) => q.topic_id === topic && q.atoms?.includes(atom) && q.source !== 'official').sort(byEase)
-  const practiceOn = modules.some((m) => m.id === 'practice' && m.enabled)
-  const score = mastery.data?.items?.find((x: any) => x.topic_id === topic && x.atom_id === atom)?.score ?? 0
-  const prev = idx > 0 ? atoms[idx - 1] : undefined, next = idx >= 0 && idx < atoms.length - 1 ? atoms[idx + 1] : undefined
-  const open = (a?: { id: string }) => { if (a) { go(`learn/${topic}/${a.id}`, true); scrollTo(0, 0) } }
-  const isDone = (a: { id: string }) => prog.data?.get(topic + '/' + a.id) === 'got_it'
-  useEffect(() => { dots.current?.querySelector('[aria-current=step]')?.scrollIntoView({ inline: 'center', block: 'nearest' }) }, [atom, atoms.length])
-  const toggle = async () => {
-    const nextStatus = status === 'got_it' ? null : 'got_it'
-    prog.set((m) => { const n = new Map(m ?? []); if (nextStatus) n.set(topic + '/' + atom, 'got_it'); else n.delete(topic + '/' + atom); return n })
-    try { const r = await setConcept(topic, atom, nextStatus); if (isQueued(r)) toast('Saved offline') } catch (e: any) { toast(e.message || 'Could not save'); prog.reload(); return }
-    if (nextStatus) { if (next) open(next); else toast('That was the last concept in this chapter') }
+  useModules()
+  const wide = useMedia('(min-width: 1240px)'), { simple } = usePrefs()
+  const topics = useLoad(getTopics, []), concepts = useLoad(getConcepts, []), file = useLoad(() => getExplainer(topic) as Promise<ExplainerFile | null>, [topic])
+  const read = useLoad(() => getConceptProgress().catch(() => new Map<string, string>()), []) as ReturnType<typeof useLoad<Map<string, string>>>
+  const bank = useLoad(() => getBank().catch(() => []), []), tried = useLoad(getAttempts, [])
+  const basics = useLoad(() => getPrereqs(topic).catch(() => null), [topic])
+  const vids = useLoad(() => getVideosForConcept(topic, atom).then((v) => ({ atom, items: arr<any>(v) })).catch(() => undefined), [topic, atom]).data
+  const [panel, setPanel] = useState<Panel | null>(null)
+  const [at, setAt] = useState({ atom, step: 0 }), step = at.atom === atom ? at.step : 0, setStep = (n: number) => setAt({ atom, step: n })
+
+  const own = (concepts.data?.items ?? []).filter((c) => c.topic_id === topic), n = own.length
+  const i = own.findIndex((c) => c.atom_id === atom), c: Concept | undefined = own[i], prev = own[i - 1], next = i >= 0 ? own[i + 1] : undefined
+  const isRead = (c: Concept) => read.data?.get(`${topic}/${c.atom_id}`) === 'got_it', done = !!c && isRead(c)
+  const chapter = topics.data?.find((t) => t.id === topic)?.name ?? ''
+  const card = file.data?.cards.find((k) => k.atom_id === atom), scenes: Record<string, Scene> = Object.fromEntries((file.data?.scenes ?? []).map((s) => [s.id, s])), scene = card?.scene ? scenes[card.scene] : undefined
+  const title = card?.title ?? c?.name ?? ''
+  const base = basicsFor(`${title} ${c?.one_line ?? ''}`, basics.data?.foundations ?? []), baseConcepts = (concepts.data?.items ?? []).filter((x) => x.topic_id === base?.id)
+  const clips = vids?.atom === atom ? vids.items : [], practice = moduleEnabled('practice')
+
+  const ids = practice ? afterReading(bank.data ?? [], topic, atom, (id) => !!tried.data?.get(id)?.correct, !topics.data?.find((t) => t.id === topic)?.progress?.questions_correct) : []
+
+  const open = (c?: Concept) => { if (c) go(`learn/${topic}/${c.atom_id}`, true) }
+  const mark = async (on: boolean) => {
+    if (!c || done === on) return
+    const key = `${topic}/${atom}`
+    read.set((m) => { const x = new Map(m ?? []); if (on) x.set(key, 'got_it'); else x.delete(key); return x })
+    try {
+      if (isQueued(await setConcept(topic, atom, on ? 'got_it' : null))) toast('Saved offline, will sync')
+      // the list this came from may be drawn from the copy on the device
+      await patchCache<any>('/concepts/progress', (v) => ({ ...v, items: [...arr<any>(v).filter((x) => x.topic_id !== topic || x.atom_id !== atom), ...(on ? [{ topic_id: topic, atom_id: atom, status: 'got_it' }] : [])] }))
+    } catch (e: any) { toast(e?.message || 'Could not save it. Try again.'); read.reload() }
   }
-  const back = `learn/${topic}/${atom}`
-  const tryQ = () => {
-    const ids = qs.filter((q) => (q.level ?? 3) <= 2).concat(qs.filter((q) => (q.level ?? 3) > 2)).slice(0, 5).map((q) => q.id)
-    if (!ids.length) return go(`practice/${topic}?atom=${atom}`)
-    startSession(ids, `${c?.name ?? 'Concept'}: try it`, back); go('q/' + ids[0])
-  }
-  void qLabel
+  const after = next ? `learn/${topic}/${next.atom_id}` : `syllabus/${topic}`
+  const move = ids.length ? { label: `Try ${ids.length} question${ids.length === 1 ? '' : 's'}`, run: () => { startSession(ids, c?.name ?? title, after); go('q/' + ids[0]) } }
+    : next ? { label: 'Next concept', run: () => open(next) } : { label: 'Back to the chapter', run: () => onward(after) }
+
+  const about: About = { kind: 'concept', id: `${topic}/${atom}`, query: `${title} ${chapter}`, text: [title, card?.simple, card?.idea ?? card?.what ?? c?.one_line, card?.definition].filter(Boolean).join('\n\n') }
+  const names = <div>{own.map((x, k) => <Row gut={<Box n={k + 1} state={x.atom_id === atom ? 'next' : isRead(x) ? 'on' : undefined} label={isRead(x) ? 'Read' : ''} />} name={<Txt s={x.name} />} sel={x.atom_id === atom} onClick={() => (x.atom_id === atom ? setPanel(null) : open(x))} />)}</div>
+  const topRows = <>
+    {base && <Row flat name={`Basics: ${base.name}`} onClick={() => setPanel('basics')} />}
+    {clips.length > 0 && <Row flat name="Videos" count={clips.length} onClick={() => setPanel('videos')} />}
+    {practice && <Row flat name="Practise this concept" to={`syllabus/${topic}/questions?atom=${atom}`} />}
+  </>
+
+  // swipe between concepts, except where a swipe belongs to what is under the finger
   const sw = useRef<{ x: number; y: number } | null>(null)
-  const onTouchStart = (e: TouchEvent) => { sw.current = (e.target as Element).closest('.anim, .katex-display, table, pre, textarea') ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY } }
-  const onTouchEnd = (e: TouchEvent) => {
+  const start = (e: TouchEvent) => { sw.current = e.touches.length > 1 || (e.target as Element).closest('.anim, .katex, table, pre, textarea') ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY } }
+  const end = (e: TouchEvent) => {
     const s = sw.current; sw.current = null; if (!s) return
     const dx = e.changedTouches[0].clientX - s.x, dy = e.changedTouches[0].clientY - s.y
     if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy)) open(dx < 0 ? next : prev)
   }
-  const loading = bp.loading || ex.loading
-  const title = card?.title ?? c?.name ?? 'Concept'
-  const foundations = prereqs.data?.foundations ?? []
-  const hint = `${title} ${c?.one_line ?? ''}`.toLowerCase()
-  const preferred = /derivat|differentiab|slope|l.h[oô]pital/.test(hint) ? 'found.derivatives'
-    : /sin|cos|tan|trig/.test(hint) ? 'found.trig'
-    : /log|exponent|growth|e\^/.test(hint) ? 'found.explog'
-    : /series|sum|taylor/.test(hint) ? 'found.series'
-    : /matrix|vector/.test(hint) ? 'found.vectors_matrices'
-    : /limit|continu/.test(hint) ? 'found.limits_intuition'
-    : /factor|fraction|equation/.test(hint) ? 'found.algebra' : ''
-  const foundation = foundations.find(p => p.id === preferred) ?? foundations[0]
-  const foundationConcepts = (concepts.data?.items ?? []).filter(x => x.topic_id === foundation?.id)
+  // a panel that takes the place of another one starts at its top, with the focus in it
+  useEffect(() => { if (panel && panel !== 'doubt') { const s = document.querySelector<HTMLElement>('.sheet'); s?.focus(); s?.scrollTo(0, 0) } }, [panel])
+
+  // an explainer that should be there and could not be loaded is an error, not an empty page
+  const error = concepts.error || (file.error && (!c || c.has_card) ? file.error : '')
+  const ready = !concepts.loading && !file.loading && !!topics.data
   return (
-    <div class={'reader u-' + (t?.scope ?? 'shared')}>
-      <div class="rbar">
-        <button class="icon-btn" aria-label="Close and go back to the chapter" onClick={() => navBack('learn/' + topic)}><Icon.close /></button>
-        <button class="icon-btn" aria-label="Previous concept" disabled={!prev} onClick={() => open(prev)}><Icon.back /></button>
-        <div class="rdots" ref={dots} role="group" aria-label="Concepts in this chapter">
-          {atoms.map((a, k) => <button class={cx('rdot', isDone(a) && 'done', a.id === atom && 'cur')} aria-current={a.id === atom ? 'step' : undefined} aria-label={`${a.name}. Concept ${k + 1} of ${atoms.length}${isDone(a) ? ', learned' : ''}`} onClick={() => open(a)}><i /></button>)}
-        </div>
-        <button class="icon-btn flip" aria-label="Next concept" disabled={!next} onClick={() => open(next)}><Icon.back /></button>
+    <div class={cx('rd study', wide && 'rd-wide')}>
+      {wide ? <div class="rd-side"><Header mid={<b>{chapter}</b>} /><nav aria-label="Concepts in this chapter">{names}</nav></div>
+        : <Header mid={n > 0 && <button class="rd-cells" aria-haspopup="dialog" aria-label={`Concept ${i + 1} of ${n}. Show all concepts`} onClick={() => setPanel('concepts')}><Cells size="sm" cells={own.map((x) => (x.atom_id === atom ? 'next' : isRead(x) ? 'on' : ''))} /></button> || <span />}
+          right={<button class="k-txt rd-help" aria-haspopup="dialog" onClick={() => setPanel('help')}>Help</button>} />}
+      <div class="rd-col">
+        <main class="page rd-main" onTouchStart={start} onTouchEnd={end}>
+          {!ready ? (error ? <LoadError error={error} retry={() => { concepts.reload(); file.reload() }} /> : <Skeleton kind="text" rows={6} />)
+            : error ? <LoadError error={error} retry={() => { concepts.reload(); file.reload() }} />
+            : !c ? <Blank action={<div class="k-links"><Go to={`syllabus/${topic}`}>Open the chapter</Go></div>}>This concept is not here any more.</Blank>
+            : <div class="rd-text" key={atom}>
+              <p class="k-meta">{chapter}, {`${i + 1}\u00a0of\u00a0${n}`}</p>
+              <h1><Txt s={title} /></h1>
+              {card ? <ConceptBody uid={'c-' + atom} card={card} scenes={scenes} step={step} onStep={setStep} figure={!wide} onTry={(t) => { if (t.id) { setQueue([t.id]); go('q/' + t.id) } }} />
+                : <div class="k-read"><Md text={c.one_line} /></div>}
+            </div>}
+        </main>
+        {ready && c && <div class="actionbar rd-bar"><button class="btn primary" onClick={() => { void mark(true); move.run() }}>{move.label}</button></div>}
       </div>
-      <main class="page reader-page" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-        {loading ? <Loading /> : (
-          <>
-            <div class="r-top">
-              <small>{idx >= 0 ? `Concept ${idx + 1} of ${atoms.length}` : 'Concept'}{t ? ` · ${t.name}` : ''}</small>
-              {anySimple && <SimpleToggle />}
-            </div>
-            <h1 class="r-title"><Md text={title} /></h1>
-            {foundation && <button class="cr-link" onClick={() => setRefresher(true)}>Need a refresher?</button>}
-            {card && <CopySearch text={[title, card.simple, card.idea ?? card.what, card.definition].filter(Boolean).join('\n\n')} query={`${title} ${t?.name ?? ''}`} kind="concept" />}
-            {card
-              ? <ConceptBody key={atom} uid={'cr-' + atom} card={card} scenes={scenes} onTry={(tr) => { if (tr.id) { setQueue([tr.id]); go('q/' + tr.id) } else toast(tr.label) }}
-                  extras={<div class="cr-extras">
-                    <ConceptVideos topic={topic} atom={atom} />
-                    {score > 0 && <p class="muted">Your mastery of this concept: {score}%.</p>}
-                    <div class="more-links">{practiceOn && <button class="btn sm" onClick={() => go(`practice/${topic}?atom=${atom}`)}>Practise this concept</button>}<DoubtButton refType="concept" refId={`${topic}/${atom}`} /></div>
-                  </div>} />
-              : <Empty art="cards" title="No explainer for this concept yet">{c?.one_line ? <Md text={c.one_line} /> : 'Try a question to test yourself.'}</Empty>}
-          </>
-        )}
-      </main>
-      {refresher && foundation && <Sheet title={foundation.name} onClose={() => setRefresher(false)}>
-        <p class="muted">Review the basics for this concept.</p>
-        {foundationConcepts.length ? <ul class="list">{foundationConcepts.map(x => <li><button class="lrow" onClick={() => { setRefresher(false); go(`learn/${foundation.id}/${x.atom_id}`) }}>{x.name}<Icon.chev size={18} /></button></li>)}</ul> : <p>Concepts coming soon.</p>}
-        <button class="btn block" onClick={() => { setRefresher(false); go('learn/' + foundation.id) }}>Open foundation chapter</button>
+      {wide && <aside class="rd-margin" aria-label="Figure and help">{ready && c && <div key={atom}>
+        {scene && <AnimPlayer scene={scene} step={step} onStep={setStep} />}
+        <h2>Help with this</h2>
+        {topRows}
+        <Row flat name="Copy, search or ask" onClick={() => setPanel('help')} />
+      </div>}</aside>}
+      {panel && <Sheet title={{ concepts: 'Concepts', help: 'Help with this', basics: base?.name, videos: 'Videos', doubt: 'Ask a doubt' }[panel]} onClose={() => setPanel(null)}>
+        {panel === 'concepts' ? names
+          : panel === 'doubt' ? <DoubtForm kind="concept" id={about.id} onDone={() => setPanel(null)} />
+          : panel === 'videos' ? <ClipRows items={clips} />
+          : panel === 'basics' && base ? <div>
+            {baseConcepts.map((x) => <Row flat name={<Txt s={x.name} />} to={`learn/${base.id}/${x.atom_id}`} />)}
+            {!baseConcepts.length && <p>No concept notes for this one yet.</p>}
+            <Row flat name="Open the whole chapter" to={`syllabus/${base.id}`} />
+          </div>
+          : <div>
+            <label class="k-row flat rd-switch"><span class="k-b"><b>Always explain simply</b></span><span class="toggle"><input type="checkbox" role="switch" checked={simple} onChange={() => setPrefs({ simple: !simple })} /><i /></span></label>
+            {topRows}
+            <AskRows about={about} onDoubt={() => setPanel('doubt')} />
+            <Row flat name={done ? 'Mark as not read' : 'Mark as read'} onClick={() => { void mark(!done); setPanel(null); toast(done ? 'Marked as not read' : 'Marked as read') }} />
+          </div>}
       </Sheet>}
-      <div class="actionbar reader-bar">
-        <button class={cx('btn grow', status === 'got_it' ? 'ok' : 'primary')} aria-pressed={status === 'got_it'} onClick={toggle}>{status === 'got_it' ? <><Icon.check size={20} /> Got it</> : 'Got it'}</button>
-        {practiceOn && <button class="btn grow" onClick={tryQ}>Try a question</button>}
-      </div>
     </div>
   )
 }
 
-function Bookmarks() {
+// ---------- readiness check ----------
+function ReadinessPage({ chapter }: { chapter: string }) {
+  const check = useLoad(() => getReadiness(chapter), [chapter])
+  const prereqs = useLoad(() => getPrereqs(chapter), [chapter])
+  const concepts = useLoad(() => getConcepts().catch(() => ({ items: [] as Concept[] })), [])
+  const progress = useLoad(() => getConceptProgress().catch(() => new Map<string, string>()), [])
+  const [answers, setAnswers] = useState<Record<string, string>>({})
+  const [result, setResult] = useState<ReadinessResult | null>(null)
+  const [busy, setBusy] = useState(false)
+  useUnsaved(!result && Object.values(answers).some((x) => x.trim()))
+  const name = (id: string) => [...(prereqs.data?.foundations ?? []), ...(prereqs.data?.chapters ?? [])].find((p) => p.id === id)?.name ?? id
+  const firstOf = (id: string) => { const c = concepts.data?.items.find((c) => c.topic_id === id && progress.data?.get(`${id}/${c.atom_id}`) !== 'got_it'); return c ? `learn/${id}/${c.atom_id}` : `syllabus/${id}` }
+  const submit = async () => {
+    setBusy(true)
+    try { const r = await submitReadiness(chapter, answers); if (isQueued(r)) toast('Saved offline. Open this again when you are online to see the result.', undefined, 7000); else { setResult(r); scrollTo(0, 0) } }
+    catch (e: any) { toast(e?.message || 'Could not check the answers. Try again.') }
+    setBusy(false)
+  }
+  const skip = <button class="k-txt" onClick={() => onward('syllabus/' + chapter)}>Skip</button>, weak = result?.prerequisites.filter((p) => !p.ready) ?? []
+  return <>
+    <Header title="Readiness check" right={!result && check.data?.available && skip} />
+    <main class="page ready study">
+      {check.error ? <LoadError error={check.error} retry={check.reload} /> : check.loading ? <Skeleton kind="text" rows={6} />
+        : !check.data?.available ? <Blank action={<div class="k-links"><Go to={'syllabus/' + chapter}>Back to the chapter</Go></div>}>There is no readiness check for this chapter yet.</Blank>
+        : result ? <>
+          <p class="k-title">{result.correct} of {result.total} right</p>
+          {weak.length > 0 && <section><h2>Read these first</h2><div>{weak.map((p) => <Row flat name={name(p.id)} to={firstOf(p.id)} />)}</div></section>}
+          <section><h2>Your answers</h2><div>{result.questions.map((q) => <Row gut={<Box state={q.correct ? 'on' : undefined} n={q.correct ? undefined : '-'} label={q.correct ? 'Right' : 'Not yet'} />} name={name(q.tests)} meta={<Md text={q.explain} />} />)}</div></section>
+        </> : check.data.questions.map((q, i) => <fieldset>
+          <legend><span class="k-meta">Question {i + 1} of {check.data!.questions.length}</span><Md text={q.stem} /></legend>
+          {q.type === 'MCQ' ? <div class="opts">{q.options?.map((o, k) => {
+            const key = typeof o === 'string' ? String.fromCharCode(65 + k) : o.key, on = answers[q.id] === key
+            return <label class={cx('opt', on && 'on')}><input type="radio" class="sr" name={q.id} checked={on} onChange={() => setAnswers({ ...answers, [q.id]: key })} /><span class="k">{key}</span><Md text={typeof o === 'string' ? o : o.text} /></label>
+          })}</div> : <div class="nat"><label for={'r-' + q.id}>Your answer (a number)</label><input id={'r-' + q.id} type="text" inputMode="decimal" autocomplete="off" value={answers[q.id] ?? ''} onInput={(e) => setAnswers({ ...answers, [q.id]: e.currentTarget.value })} /></div>}
+        </fieldset>)}
+    </main>
+    {check.data?.available && <div class="actionbar">{result
+      ? <button class="btn primary grow" onClick={() => (weak[0] ? go(firstOf(weak[0].id)) : onward('syllabus/' + chapter))}>{weak[0] ? `Read ${name(weak[0].id)}` : 'Back to the chapter'}</button>
+      : <button class="btn primary grow" disabled={busy || check.data.questions.some((q) => !String(answers[q.id] ?? '').trim())} onClick={submit}>{busy ? 'Checking...' : 'Check answers'}</button>}</div>}
+  </>
+}
+
+// ---------- notes of a chapter (shown inside its hub) ----------
+export function NotesTab({ topic }: { topic: Topic }) {
+  const id = topic.id
+  const bp = useLoad(() => getBlueprint(id).catch(() => null), [id])
+  const ex = useLoad(() => getExplainer(id).catch(() => null), [id])
+  const cards = useLoad(() => getCards(id).catch(() => []), [id])
+  const { simple: simpleOn } = usePrefs()
+  const [peek, setPeek] = useState<boolean | null>(null), [doubt, setDoubt] = useState(false)
+  const note = (ex.data as ExplainerFile | null | undefined)?.chapter_note, simple = !!note?.simple && (peek ?? simpleOn)
+  const formulas = (cards.data ?? []).filter((c) => (c.tags ?? []).includes('formula'))
+  return (
+    <div class="nt study">
+      {ex.loading ? <Skeleton kind="text" rows={5} /> : note ? <>
+        <section><h2>What this chapter is about</h2>
+          {simple && <div class="nt-simple"><Md text={note.simple} /></div>}
+          <Md text={note.about} />
+          {note.simple && <div class="k-links"><button type="button" class="k-txt" aria-expanded={simple} onClick={() => setPeek(!simple)}>{simple ? 'Hide the simpler version' : 'Say it more simply'}</button></div>}
+        </section>
+        {!!note.gate_patterns?.length && <section><h2>How GATE tests it</h2><ul>{note.gate_patterns.map((p) => <li><Md text={p} /></li>)}</ul></section>}
+        {!!note.concept_map?.length && <section><h2>Concepts, in the order to learn them</h2>
+          <div class="nt-rows">{note.concept_map.map((c, i) => <Row gut={<Box n={i + 1} />} name={<Txt s={c.title} />} meta={c.one_line && <Txt s={c.one_line} />} to={`learn/${id}/${c.atom_id}`} />)}</div>
+        </section>}
+      </> : bp.data?.summary_md ? <section><h2>What this chapter is about</h2><Layered focus={bp.data.summary_md} full={bp.data.summary_full_md} /></section> : null}
+      {formulas.length > 0 && <section><h2>Formulas</h2>
+        <dl>{formulas.map((c) => <div><dt><Md text={c.front} /></dt><dd><Md text={c.back} /></dd></div>)}</dl>
+      </section>}
+      <NoteEditor key={id} topic={id} />
+      <div class="k-links">
+        <Go to={`learn/sheet/${topic.subject_id}`}>Revision sheet to print</Go>
+        {moduleEnabled('insights') && <button type="button" class="k-txt" onClick={() => setDoubt(true)}>Ask a doubt</button>}
+      </div>
+      {doubt && <Sheet title="Ask a doubt" onClose={() => setDoubt(false)}><DoubtForm kind="chapter" id={id} onDone={() => setDoubt(false)} /></Sheet>}
+    </div>
+  )
+}
+
+/** A save replaces the whole note, so there is nothing to type in until the note that is there has been read. */
+function NoteEditor({ topic }: { topic: string }) {
+  const n = useLoad(() => getNote(topic), [topic])
+  const [v, setV] = useState<string | null>(null) // what was typed since the last save
+  const [busy, setBusy] = useState(false)
+  const val = v ?? n.data ?? '', changed = v !== null && v !== n.data
+  useUnsaved(changed)
+  const save = async () => {
+    setBusy(true)
+    try { const r = await putNote(topic, val); toast(isQueued(r) ? 'Saved offline, will sync' : 'Note saved'); n.set(val); setV((now) => (now === val ? null : now)) } catch (e: any) { toast(e?.message || 'Could not save it. Try again.') }
+    setBusy(false)
+  }
+  if (n.data === undefined) return <section><h2>My notes</h2>{n.error ? <LoadError error={n.error} retry={n.reload} /> : <Skeleton kind="text" rows={3} />}</section>
+  return (
+    <section>
+      <h2><label for={'note-' + topic}>My notes</label></h2>
+      <textarea id={'note-' + topic} rows={4} value={val} placeholder="Tricks, formulas you keep forgetting. $math$ works." onInput={(e) => setV(e.currentTarget.value)} />
+      {/[$*`]/.test(val) && <div class="nt-preview"><p class="k-meta">Preview</p><Md text={val} /></div>}
+      <button class="btn primary block" disabled={busy || !changed} onClick={save}>{busy ? 'Saving...' : 'Save note'}</button>
+    </section>
+  )
+}
+
+// ---------- saved questions, my notes, revision sheet ----------
+function Saved() {
   const bm = useLoad(getBookmarks, [])
   const bank = useLoad(() => getBank().catch(() => []), [])
   const list = (bank.data ?? []).filter((q) => bm.data?.has(q.id))
-  const open = (id: string) => { setQueue(list.map((q) => q.id)); go('q/' + id) }
   return (
     <>
-      <Header title="Bookmarks" onBack={() => go('learn')} />
-      <main class="page">
-        {bm.loading || bank.loading ? <Loading /> : list.length === 0 ? <Empty art="empty" title="No bookmarks yet">Tap the star on any question to save it here.</Empty> : (
-          <ul class="qlist card">{list.map((q) => <li><button class="qrow" onClick={() => open(q.id)}><span class="qt">{q.source === 'official' ? qLabel(q) : <Md text={q.stem}/>}</span><span class="qm"><small>{q.type} {q.marks}m</small></span><Icon.chev size={18} /></button></li>)}</ul>
-        )}
+      <Header title="Saved questions" onBack />
+      <main class="page k-flush">
+        {bm.error ? <LoadError error={bm.error} retry={bm.reload} /> : bm.loading || bank.loading ? <Skeleton /> : !list.length ? <Blank action={<div class="k-links"><Go to="syllabus">Open the Syllabus</Go></div>}>Tap the star on any question to keep it here.</Blank>
+          : <div>{list.map((q) => <Row flat name={qLabel(q)} meta={`${typeName(q.type)}, ${q.marks} mark${q.marks === 1 ? '' : 's'}`} onClick={() => { setQueue(list.map((q) => q.id)); go('q/' + q.id) }} />)}</div>}
       </main>
     </>
   )
 }
 
-import { getNotes } from '../../api'
 function NotesList() {
   const notes = useLoad(getNotes, [])
   const topics = useLoad(getTopics, [])
   return (
     <>
-      <Header title="My notes" onBack={() => go('learn')} />
-      <main class="page">
-        {notes.loading ? <Loading /> : (notes.data ?? []).length === 0 ? <Empty art="empty" title="No notes yet">Open a chapter and write one under My notes.</Empty> : (
-          <ul class="list card">{notes.data!.map((n) => <li><button class="lrow col" onClick={() => go('learn/' + n.topic_id)}><b>{topics.data?.find((t) => t.id === n.topic_id)?.name ?? n.topic_id}</b><small class="concept-line note-excerpt"><Md text={n.body} /></small></button></li>)}</ul>
-        )}
+      <Header title="My notes" onBack />
+      <main class="page k-flush">
+        {notes.error ? <LoadError error={notes.error} retry={notes.reload} /> : notes.loading ? <Skeleton /> : !notes.data?.length ? <Blank action={<div class="k-links"><Go to="syllabus">Open the Syllabus</Go></div>}>Notes you write in a chapter show up here.</Blank>
+          : <div>{notes.data.map((x) => <Row flat name={topics.data?.find((t) => t.id === x.topic_id)?.name ?? ''} meta={<span class="nt-cut"><Md text={x.body} /></span>} to={`syllabus/${x.topic_id}/notes`} />)}</div>}
       </main>
     </>
   )
 }
 
-function RevisionSheet({subject}:{subject:string}) {
-  const topics=useLoad(getTopics,[]), cards=useLoad(()=>getCards().catch(()=>[]),[]), mistakes=useLoad(()=>getMistakes(false,'all').catch(()=>[]),[]), mastery=useLoad(getMastery,[])
-  const chapters=(topics.data??[]).filter(t=>t.subject_id===subject && t.parent_id)
-  const formulas=(cards.data??[]).filter(c=>c.topic_id&&chapters.some(t=>t.id===c.topic_id)&&(c.tags??[]).includes('formula')).slice(0,8)
-  const traps=(mistakes.data??[]).map(m=>m.question).filter((q):q is NonNullable<typeof q>=>!!q&&chapters.some(t=>t.id===q.topic_id)&&!!q.trap_note).slice(0,5)
-  const missed=(mastery.data?.items??[]).filter((x:any)=>x.subject_id===subject&&x.attempts>0).sort((a:any,b:any)=>a.score-b.score).slice(0,5)
-  return <><Header title="Revision sheet" onBack={()=>go('learn/'+subject)}/><main class="page revision-sheet"><div class="row between"><h2>{topics.data?.find(t=>t.id===subject)?.name??subject}</h2><button class="btn no-print" onClick={()=>print()}>Print / Save as PDF</button></div>
-    <section><h3>Formula flashcards</h3>{formulas.length?formulas.map(c=><div class="sheet-row"><Md text={c.front}/><Md text={c.back}/></div>):<p>No formula cards yet.</p>}</section>
-    <section><h3>Top traps</h3>{traps.length?traps.map(q=><div class="sheet-row"><Md text={q.trap_note}/></div>):<p>No traps recorded yet.</p>}</section>
-    <section><h3>Most missed concepts</h3>{missed.length?missed.map((x:any)=><div class="sheet-row">{x.atom_name} · {x.score}% mastery</div>):<p>Attempt questions to see missed concepts.</p>}</section>
-  </main></>
+function RevisionSheet({ subject }: { subject: string }) {
+  const topics = useLoad(getTopics, []), cards = useLoad(() => getCards().catch(() => []), []), mistakes = useLoad(() => getMistakes(false, 'all').catch(() => []), []), mastery = useLoad(() => getMastery().catch(() => null), [])
+  const own = new Set((topics.data ?? []).filter((t) => t.subject_id === subject && t.parent_id).map((t) => t.id))
+  const formulas = (cards.data ?? []).filter((c) => c.topic_id && own.has(c.topic_id) && (c.tags ?? []).includes('formula')).slice(0, 8)
+  const traps = (mistakes.data ?? []).flatMap((m) => (m.question && own.has(m.question.topic_id) && m.question.trap_note ? [m.question.trap_note] : [])).slice(0, 5)
+  const again = (mastery.data?.items ?? []).filter((x: any) => x.subject_id === subject && x.attempts > 0).sort((a: any, b: any) => a.score - b.score).slice(0, 5)
+  return <>
+    <Header title="Revision sheet" sub={topics.data?.find((t) => t.id === subject)?.name} onBack />
+    <main class="page revision-sheet study">
+      <div class="no-print"><button class="btn" onClick={() => print()}>Print or save as PDF</button></div>
+      <section><h2>Formulas</h2>{formulas.length ? formulas.map((c) => <div class="sheet-row"><b><Md text={c.front} /></b><Md text={c.back} /></div>) : <p>No formula cards for this subject yet.</p>}</section>
+      <section><h2>Traps you met</h2>{traps.length ? traps.map((t) => <div class="sheet-row"><Md text={t} /></div>) : <p>The traps of questions you get wrong collect here.</p>}</section>
+      <section><h2>Concepts to look at again</h2>{again.length ? again.map((x: any) => <div class="sheet-row">{x.atom_name}</div>) : <p>This fills in once you have answered questions.</p>}</section>
+    </main>
+  </>
 }

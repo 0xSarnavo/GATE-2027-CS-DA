@@ -1,205 +1,146 @@
-import { useModules } from '../index'
-import { useEffect, useRef, useState } from 'preact/hooks'
-import { getToday, getSettings, setCapacity, getCheckin, putCheckin, getMastery, getSubjects, isQueued, undoRevision } from '../../api'
-import { Header, Loading, useLoad, Sheet, Field, Stepper, Empty, Icon, toast, Confetti, Art } from '../../ui'
-import { cx, dayDiff, fmtDate, fmtMin, today as todayFn } from '../../util'
+import { useEffect, useState } from 'preact/hooks'
+import { getConceptProgress, getConcepts, getToday, getSettings, getCheckin, putCheckin, getSubjects, isQueued } from '../../api'
+import { LoadError, Row, Sec, Skeleton, Tap, useMarks } from '../../kit'
 import { go } from '../../router'
-import { xpToday, onXp, xpTotal, levelOf } from '../../queue'
-import { groupTasks, plannedMin, studyTasks, TaskRow, useTaskActions, pickFocus, TYPE_LABEL, startTask, isGymTask } from '../../tasks'
+import { RunMove, Title, dur, editTasks, listOf, startTask, typeLabel, useTaskActions } from '../../tasks'
+import type { Concept, Task, Today as TodayT } from '../../types'
+import { Field, Header, Icon, Loading, Scale, Sheet, Stepper, toast, useLoad } from '../../ui'
+import { dayDiff, fmtDate, today as todayFn } from '../../util'
+import { changes, toForm, type Form } from '../habits/checkin'
+import { moduleEnabled, useModules } from '../index'
+import { begun, waitingCards } from '../review/waiting'
+import { chapterStep, continueChapter } from '../syllabus/continue'
 import { begin } from '../test/Test'
-import type { Task, Today as TodayT } from '../../types'
-import { Md } from '../../md'
-import { GoalRings } from './GoalRings'
-import { goalProgress } from './goal-progress'
+import { Capacity } from './Capacity'
+import { range, splitDay, startsAt } from './day'
+import { PileSheet } from './PileUp'
+import { Restart, useRestart } from './RestartScreen'
+import { inPile, toExam } from './restart'
+import { SubjectOf } from './SubjectOf'
+import { More, Tasks } from './TaskList'
 
-interface Suggestion { key: string; title: string; line: string; cta: string; run: () => void }
-
-/** One small line under the title: streak, points today and flashcards due. Each part opens its screen. */
-function StatLine({ streak, done, cards, review }: { streak: number; done: boolean; cards: number; review: boolean }) {
-  const [, f] = useState(0)
-  useEffect(() => onXp(() => f((n) => n + 1)), [])
-  const xp = xpToday()
-  if (!streak && !xp && !(review && cards)) return null
-  return (
-    <p class="statline" aria-label="Your progress">
-      {streak > 0 && <button onClick={() => go('stats')} aria-label={`${streak} day study streak${done ? ', done today' : ''}`}><Icon.flame size={16} />{streak}-day streak</button>}
-      <button onClick={() => go('stats')} aria-label={`Level ${levelOf(xpTotal())}, ${xp} points today`}><Icon.bolt size={16} />{xp > 0 ? `${xp} pts · ` : ''}Lv {levelOf(xpTotal())}</button>
-      {review && cards > 0 && <button onClick={() => go('cards/review')} aria-label={`${cards} flashcards due`}><Icon.gem size={16} />{cards} cards due</button>}
-    </p>
-  )
-}
+/** Minutes since midnight in India, where the plan's times are. */
+const clock = () => { const [h, m] = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).split(':').map(Number); return h * 60 + m }
+const Wait = () => <main class="page k-flush wait"><Skeleton kind="text" rows={5} /></main>
 
 export default function Today({ query }: { query?: URLSearchParams }) {
-  const { data, error, loading, reload, set } = useLoad<TodayT>(getToday, [])
-  const settings = useLoad(getSettings, [])
-  const modules = useModules()
-  const reviewEnabled = modules.some(m => m.id === 'review' && m.enabled)
-  const practiceEnabled = modules.some(m => m.id === 'practice' && m.enabled)
-  const learnEnabled = modules.some(m => m.id === 'learn' && m.enabled)
-  const mastery = useLoad(() => getMastery().catch(() => null), [])
-  const clock = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).split(':').map(Number)
-  const evening = clock[0] >= 20
-  const checkin = useLoad(() => getCheckin(todayFn()).catch(() => null), [])
+  const q = useLoad<TodayT>(getToday, [])
+  const restart = useRestart(!!query && [...query.keys()].length > 0)
+  if (restart === undefined) return <Wait />
+  return restart ? <Restart last={restart} reload={q.reload} /> : <Day q={q} sheet={query?.get('sheet')} />
+}
+
+function Day({ q, sheet }: { q: ReturnType<typeof useLoad<TodayT>>; sheet?: string | null }) {
+  useModules()
+  const { data, error, loading, reload, set } = q
+  const practice = moduleEnabled('practice'), review = moduleEnabled('review'), habits = moduleEnabled('habits')
+  const settings = useLoad(() => getSettings().catch(() => ({} as Record<string, any>)), [])
+  const checkin = useLoad(() => (habits ? getCheckin(todayFn()) : Promise.resolve(null)).catch(() => null), [habits])
+  const m = useMarks()
+  const deck = useLoad(() => (review ? waitingCards() : Promise.resolve(undefined)).catch(() => undefined), [review])
+  const learn = useLoad(() => Promise.all([getConcepts().then((c) => c.items).catch(() => [] as Concept[]), getConceptProgress().catch(() => new Map<string, string>())]), [])
+  const [now, setNow] = useState(clock)
   useEffect(() => {
-    const refresh = () => { reload(); checkin.reload(); mastery.reload() }
-    const timer = setInterval(() => { if (data?.date && data.date !== todayFn()) refresh() }, 60_000)
+    const refresh = () => { reload(); checkin.reload(); m.reload(); deck.reload(); learn.reload() }
+    const timer = setInterval(() => { setNow(clock()); if (data?.date && data.date !== todayFn()) refresh() }, 60_000)
     addEventListener('online', refresh)
     return () => { clearInterval(timer); removeEventListener('online', refresh) }
   }, [data?.date])
-  const [capOpen, setCapOpen] = useState(false)
-  const [checkinOpen, setCheckinOpen] = useState(false)
-  const [more, setMore] = useState(false)
-  // the profile menu opens these two sheets: Check-in and Time available
-  const sheet = query?.get('sheet')
-  useEffect(() => { if (sheet === 'checkin') setCheckinOpen(true); if (sheet === 'time') setCapOpen(true); if (sheet) go('today', true) }, [sheet])
-  const update = (id: string, p: Partial<Task> | null) =>
-    set((d) => d?.day ? { ...d, day: { ...d.day, tasks: p ? d.day.tasks.map((t) => (t.id === id ? { ...t, ...p } : t)) : d.day.tasks.filter((t) => t.id !== id) } } : d)
-  const { toggle, skip, tomorrow, openMenu, sheets } = useTaskActions(update, reload)
+  const [capOpen, setCapOpen] = useState(false), [checkinOpen, setCheckinOpen] = useState(false), [pileOpen, setPileOpen] = useState(false)
+  // You and the reminders open these two with ?sheet=
+  useEffect(() => { if (sheet === 'checkin') setCheckinOpen(true); if (sheet === 'time') setCapOpen(true); if (sheet) go('today?plan=1', true) }, [sheet])
+  const act = useTaskActions((id, p) => set((d) => d?.day ? { ...d, day: { ...d.day, tasks: editTasks(d.day.tasks, id, p) } } : d), reload)
 
-  if (loading || !data) return <><Header title="Today" sub="Your plan for today." /><main class="page"><Loading error={error} retry={reload} /></main></>
-  if (!data.day) return <><Header title="Today" sub="Your plan for today." /><main class="page"><Empty art="rest" title="Your plan starts later">Open Plan to see your first study day.</Empty><button class="btn primary" onClick={() => go('plan')}>Open Plan</button></main></>
-  const { day, due, streaks } = data
-  const tasks = day.tasks.filter((t) => t.type !== 'job')
-  const study = studyTasks(tasks)
-  const planned = plannedMin(study), done = data.done_minutes ?? 0
-  const exam = settings.data?.exam_date || data.date
-  const dte = dayDiff(data.date, exam)
-  const dow = new Date(data.date + 'T00:00:00Z').getUTCDay()
-  const defCap = +(dow === 0 || dow === 6 ? settings.data?.weekend_study_minutes ?? 300 : settings.data?.weekday_study_minutes ?? 180)
-  const cap = day.available_minutes ?? defCap
-  const carried = tasks.filter((t) => t.carried_over_from).length
-  const questionGoal = data.daily_question_goal ?? 30, questionsDone = data.questions_done ?? 0
-  const goal = goalProgress(done, planned, questionsDone, questionGoal)
-  const focus = pickFocus(tasks, data.date === todayFn() ? clock[0] * 60 + clock[1] : -1)
-  const EYEBROW = { now: 'Now', late: 'Still to do', next: 'Up next', open: 'Up next' }
-  const later = groupTasks(tasks).flatMap(([, ts]) => ts).filter((t) => !isGymTask(t) && t.id !== focus?.task.id)
-  const gymTask = tasks.find(isGymTask)
-  const toggleGym = async () => { const value = !checkin.data?.gym_done; try { await putCheckin(data.date, { gym_done: value }); checkin.reload(); reload(); toast(value ? 'Gym logged' : 'Gym undone') } catch (e: any) { toast(e.message) } }
-  const sn = mastery.data?.study_next
-  const suggestions: Suggestion[] = []
-  if (reviewEnabled && due.cards > 0) suggestions.push({ key: 'cards', title: `Review ${due.cards} flashcard${due.cards === 1 ? '' : 's'}`, line: 'A few minutes now keeps them from fading.', cta: 'Review cards', run: () => go('cards/review') })
-  if (practiceEnabled && due.mistakes > 0) suggestions.push({ key: 'mistakes', title: `Revise ${due.mistakes} mistake${due.mistakes === 1 ? '' : 's'}`, line: 'Questions you got wrong earlier, due again today.', cta: 'Revise', run: () => go('mistakes') })
-  if (sn) suggestions.push({ key: 'study', title: `Learn: ${sn.atom_name}`, line: `${sn.topic_name} · ${sn.score}% mastered`, cta: 'Open concept', run: () => go(learnEnabled ? `learn/${sn.topic_id}/${sn.atom_id}` : `practice/${sn.topic_id}?atom=${sn.atom_id}`) })
-  if (practiceEnabled) {
-    suggestions.push({ key: 'mix', title: 'Quick test: 10 questions', line: 'Timed questions from your weaker chapters.', cta: 'Start test', run: () => begin('quick', { weak: true }, 10).catch((e) => toast(e.message)) })
-    suggestions.push({ key: 'ga', title: 'Aptitude warm-up', line: 'Five quick General Aptitude questions.', cta: 'Start warm-up', run: () => begin('quick', { subject: 'ga' }, 5).catch((e) => toast(e.message)) })
-    suggestions.push({ key: 'hours', title: 'Where to spend your next hours', line: 'Chapters ranked by marks you can still gain.', cta: 'See chapters', run: () => go('priority') })
+  if (loading) return <Wait />
+  if (!data) return <><Header title="Today" /><main class="page k-flush"><LoadError error={error} retry={reload} /></main></>
+  const here = data.date === todayFn(), tasks = data.day?.tasks ?? [], wrong = practice ? data.due.mistakes : 0
+  // new cards are not due: they count only when nothing else waits
+  const due = deck.data?.due.length ?? 0, fresh = due ? 0 : deck.data?.fresh.length ?? 0, cards = Math.min(due || fresh, 10), from = deck.data?.chapter
+  /** A task that opens a list with nothing in it. */
+  const empty = (t: Task) => { const list = listOf(t); return list === 'mistakes' && !wrong ? 'Nothing to redo yet' : list === 'cards' && !deck.loading && !cards ? 'No cards waiting' : undefined }
+  const { focus, later, earlier, pile, closed, gym } = splitDay(tasks, here ? now : -1, (t) => !!empty(t))
+  const days = settings.data?.exam_date ? dayDiff(data.date, settings.data.exam_date) : -1
+  const mins = data.done_minutes ?? 0, asked = data.questions_done ?? 0, did = [mins && `${dur(mins)} done today`, asked && `${asked} question${asked === 1 ? '' : 's'}${mins ? '' : ' done today'}`].filter(Boolean).join(', ')
+  const gymDone = !!checkin.data?.gym_done
+  const toggleGym = async () => {
+    const r = await putCheckin(data.date, { gym_done: !gymDone }).catch((e) => { toast(e.message); return null })
+    if (!r) return
+    checkin.set((c: any) => ({ ...c, gym_done: !gymDone }))
+    if (isQueued(r)) toast('Saved offline, will sync')
+    else reload()
   }
-  const first = suggestions[0], others = suggestions.slice(1)
-  const sub = `${fmtDate(data.date, { weekday: 'long', day: 'numeric', month: 'long' })}${dte >= 0 ? ` · ${dte} days to exam` : ''}`
-  const showEvening = evening && data.date === todayFn() && !!checkin.data &&
-    (checkin.data.sleep_hours == null || checkin.data.energy == null || checkin.data.mood == null)
+  const evening = here && now >= 20 * 60 && checkin.data && checkin.data.sleep_hours == null && checkin.data.energy == null && checkin.data.mood == null
+  const next = m.next, step = next && learn.data && chapterStep(next, ...learn.data), open = later.length + earlier.length + pile.length, done = closed.filter((t) => t.status === 'done'), aside = closed.filter((t) => t.status === 'skipped')
 
   return (
     <>
-      <Header title="Today" sub={sub} right={<button class="icon-btn" aria-label="Open calendar" onClick={() => go('calendar')}><Icon.cal /></button>} />
-      <main class="page today">
-        <div class="today-main">
-          <StatLine streak={streaks?.study?.current ?? 0} done={!!streaks?.study?.today_done} cards={due.cards} review={reviewEnabled} />
-          <GoalConfetti pct={goal.reached ? 1 : goal.combined} />
-          {focus ? (
-            <section class="focus" aria-label="Up next">
-              <div class="eyebrow"><i aria-hidden="true" />{EYEBROW[focus.when]}{focus.range ? ` · ${focus.range}` : ''}</div>
-              <h2><Md text={focus.task.title}/></h2>
-              <div class="meta"><span>{fmtMin(focus.task.est_minutes)}</span>{focus.task.type && <span>{focus.task.fixed && focus.task.type === 'study' ? 'Routine' : TYPE_LABEL[focus.task.type] ?? focus.task.type}</span>}</div>
-              <div class="btns">
-                <button class="btn primary" onClick={() => startTask(focus.task).catch((e: any) => toast(e.message))}>Start</button>
-                <button class="btn" onClick={() => toggle(focus.task)}><Icon.check size={20} /> Mark done</button>
-                <button class="btn ghost" onClick={() => openMenu(focus.task)} aria-label="More options for this task">More</button>
-              </div>
-            </section>
-          ) : tasks.some(t => !isGymTask(t)) ? (
-            <section class="focus rest"><Art kind="trophy" /><div class="eyebrow"><i aria-hidden="true" />Done for today</div><h2>Everything planned is ticked off.</h2><div class="meta"><span>Rest, or try a suggestion.</span></div></section>
-          ) : null}
-          <section class="goal-card" aria-label="Daily goal">
-            <GoalRings minutes={done} minuteGoal={planned} questions={questionsDone} questionGoal={questionGoal} />
-            <div class="prog-t"><b>Daily goal</b><span>{fmtMin(done)} of {fmtMin(planned)} studied{questionGoal > 0 ? ` · ${questionsDone} of ${questionGoal} questions` : ''}</span>{goal.reached && <span>Goal reached. Nice work.</span>}</div>
+      <main class="page k-flush k-wide tdy">
+        <div class="tdy-l">
+          <Header title={fmtDate(data.date, { weekday: 'long', day: 'numeric', month: 'long' }).replace(',', '')}
+            sub={(days >= 0 || did) && <>{toExam(days)}{days >= 0 && did && <br />}{did}</>}
+            right={<Tap class="k-txt tdy-plan" to="plan"><Icon.plan size={20} />Plan</Tap>} />
+          <section class="k-pad tdy-now" aria-label="Next">
+            {focus ? <>
+              {focus.line && <p class="tdy-when"><b>{focus.line}</b></p>}
+              <h2 class="k-title"><Title s={focus.task.title} /></h2>
+              <p class="k-meta">{typeLabel(focus.task)}</p>
+              <RunMove title="Start" line={dur(focus.task.est_minutes)} run={() => startTask(focus.task)} />
+              <p class="k-links"><button type="button" class="k-txt" onClick={() => act.toggle(focus.task)}>Mark done</button><button type="button" class="k-txt" aria-haspopup="dialog" onClick={() => act.openMenu(focus.task, true)}>Not today</button></p>
+            </> : <>
+              {!open && <p class="k-meta">{done.length ? 'Everything planned for today is done.' : aside.length ? 'Nothing else is planned for today.' : 'No plan for today.'}</p>}
+              {next && learn.data && <RunMove title={`${begun([next], learn.data[1]).length ? 'Continue' : 'Start'} ${next.name}`} line={step?.line} run={() => continueChapter(next)} />}
+              {!open && !closed.length && <p class="k-links"><Tap class="k-txt" to="plan">Open plan</Tap></p>}
+            </>}
           </section>
-          {data.missed && !data.missed.undone && (data.missed.moved > 0 || data.missed.skipped > 0) && (
-            <div class="note row between gap">
-              <span>Missed days: {data.missed.moved} task{data.missed.moved === 1 ? '' : 's'} moved forward{data.missed.skipped ? `, ${data.missed.skipped} skipped` : ''}.</span>
-              <button class="btn sm" onClick={() => undoRevision(data.missed!.revision_id).then(() => { toast('Reverted'); reload() }).catch((e) => toast(e.message))}>Undo</button>
-            </div>
-          )}
-          {tasks.length === 0 && <Empty title="Nothing planned today">Take the day off, or add a task from the Plan tab.</Empty>}
-          {later.length > 0 && (
-            <section class="group" aria-label="Later today">
-              <h2>{focus ? 'Later today' : 'Today’s tasks'} <small>{fmtMin(plannedMin(later))}</small></h2>
-              <ul class="tasks">{later.map((t) => <TaskRow compact key={t.id} t={t} toggle={toggle} skip={skip} tomorrow={tomorrow} openMenu={openMenu} />)}</ul>
-            </section>
-          )}
-
-          {(gymTask || carried > 0) && <section class="today-extras" aria-label="Other updates">
-            {gymTask && <button class="routine-action" aria-pressed={!!checkin.data?.gym_done} onClick={toggleGym}><Icon.check size={18} /><span>{checkin.data?.gym_done ? 'Gym logged · undo' : 'Log gym'}<small>{gymTask.time_block?.replace('-', '–') || 'Today’s routine'}</small></span><Icon.chev size={18} /></button>}
-            {carried > 0 && <p class="quiet-note">{carried} task{carried > 1 ? 's' : ''} carried over from earlier days.</p>}
+          <SubjectOf chapter={focus ? focus.task.topic_id || focus.task.target_topic_id : next?.id} m={m} />
+        </div>
+        <div class="tdy-r">
+          {(later.length > 0 || earlier.length > 0 || pile.length > 0 || closed.length > 0) && <section aria-label="Later today">
+            <Sec title={later.length ? 'Later today' : 'Also today'} />
+            <Tasks tasks={later} act={act} first={5} what="more tasks for today" empty={empty} />
+            <More n={earlier.length} name={`earlier task${earlier.length === 1 ? '' : 's'} still open`} tasks={earlier} act={act} empty={empty} />
+            <More show={pile.length > 0} name="Tasks from earlier days" meta="Moved here by the plan. Do them, or clear them." tasks={pile} act={act} empty={empty} end={pile.some((t) => inPile(t, data.date)) && <p class="k-pad tdy-clear"><button type="button" class="btn" onClick={() => setPileOpen(true)}>Clear old tasks</button></p>} />
+            <More n={done.length} name={`task${done.length === 1 ? '' : 's'} done today`} tasks={done} act={act} />
+            <More show={aside.length > 0} name="Put aside today" tasks={aside} act={act} />
           </section>}
-
-          {showEvening && (
-            <section class="card evening" aria-label="Evening check-in"><h2>How did today go?</h2><p class="muted">A 20-second check-in helps your plan fit your energy.</p><button class="btn" onClick={() => setCheckinOpen(true)}>Check in</button></section>
-          )}
-          {first && (
-            <section class="card suggest" aria-label="Suggested for you">
-              <small>Suggested for you</small>
-              <h2>{first.title}</h2><p class="muted">{first.line}</p>
-              <button class="btn" onClick={first.run}>{first.cta}</button>
-              {others.length > 0 && <button class="btn link" aria-expanded={more} onClick={() => setMore(!more)}>{more ? 'See less' : 'See more'}</button>}
-              {more && <ul class="list sug-more">{others.map((o) => <li><button class="lrow col" onClick={o.run}><b>{o.title}</b><small>{o.line}</small></button></li>)}</ul>}
-            </section>
-          )}
+          <section aria-label="Any time">
+            {(cards > 0 || wrong > 0 || practice || gym || evening) && <Sec title="Any time" />}
+            {cards > 0 && <Row n={cards} name={`${due ? '' : 'new '}card${cards === 1 ? '' : 's'}${due ? ' to review' : ''}`} meta={`${due ? 'About' : `From ${from!.name}, about`} ${Math.ceil(cards * .4)} min`} to={due ? `cards/review?limit=${cards}` : `cards/review?topic=${from!.id}&limit=10`} />}
+            {wrong > 0 && <Row n={wrong} name={`mistake${wrong === 1 ? '' : 's'} to redo`} to="mistakes" />}
+            {practice && <Row n={10} name="mixed questions" meta="From different chapters, about 15 min" onClick={() => begin('quick', { weak: true }, 10).catch((e) => toast(/fetch|network/i.test(e.message) ? 'You may be offline. Connect to start this.' : e.message))} />}
+            {gym && <Row time={startsAt(gym)} name="Gym" meta={startsAt(gym) ? `Until ${range(gym).slice(-5)}` : undefined}
+              control={checkin.data ? <button type="button" class="k-txt" aria-label={gymDone ? 'Logged, undo: gym' : 'Log it: gym'} onClick={toggleGym}>{gymDone ? 'Logged, undo' : 'Log it'}</button> : undefined} />}
+            {evening && <Row name="How did today go?" meta="A 20-second check-in" onClick={() => setCheckinOpen(true)} />}
+          </section>
         </div>
       </main>
-      {sheets}
+      {act.sheets}
+      {pileOpen && <PileSheet onClose={() => setPileOpen(false)} after={reload} />}
       {checkinOpen && <QuickCheckIn date={data.date} onClose={() => { setCheckinOpen(false); checkin.reload() }} />}
-      {capOpen && <Capacity date={data.date} init={cap} onClose={() => setCapOpen(false)} onDone={() => { setCapOpen(false); reload() }} />}
+      {capOpen && <Capacity date={data.date} init={data.day?.available_minutes ?? 180} onClose={() => setCapOpen(false)} after={reload} />}
     </>
   )
 }
 
-function GoalConfetti({ pct }: { pct: number }) {
-  const prev = useRef<number | null>(null); const [fire, setFire] = useState(false)
-  useEffect(() => { if (prev.current !== null && prev.current < 1 && pct >= 1) setFire(true); prev.current = pct }, [pct])
-  return <Confetti fire={fire} />
-}
-
-function Capacity({ date, init, onClose, onDone }: { date: string; init: number; onClose: () => void; onDone: () => void }) {
-  const [h, setH] = useState(init / 60); const [busy, setBusy] = useState(false)
-  const apply = async () => {
-    setBusy(true)
-    try {
-      const r: any = await setCapacity(date, Math.round(h * 60))
-      if (isQueued(r)) toast('Saved offline. Plan will rescale when online')
-      else toast(r?.changes?.length ? `${r.changes.length} task${r.changes.length > 1 ? 's' : ''} rescaled` : 'Capacity updated', r?.revision_id ? { label: 'Undo', run: () => undoRevision(r.revision_id).then(onDone).catch((e: any) => toast(e.message)) } : undefined)
-      onDone()
-    } catch (e: any) { toast(e.message); setBusy(false) }
-  }
-  return (
-    <Sheet title="Time available today" onClose={onClose}>
-      <p class="muted">Lower-priority tasks move to later days if you have less time, and come forward if you have more.</p>
-      <div class="cap-pick">
-        <Stepper value={h} onChange={setH} step={0.5} min={0} max={14} suffix="h" />
-        <input type="range" min="0" max="12" step="0.5" value={h} aria-label="Hours" onInput={(e) => setH(+(e.target as HTMLInputElement).value)} />
-      </div>
-      <button class="btn primary block" disabled={busy} onClick={apply}>{busy ? 'Updating plan...' : 'Update today\'s plan'}</button>
-    </Sheet>
-  )
-}
-void todayFn
-
-function QuickCheckIn({ date, onClose }: { date: string; onClose: () => void }) {
+/** Every answer is optional and starts empty: only what was entered is saved. It stays with the day it was opened on. */
+function QuickCheckIn({ date: opened, onClose }: { date: string; onClose: () => void }) {
+  const [date] = useState(opened)
   const { data, loading, error, reload } = useLoad(() => getCheckin(date), [date])
   const subjects = useLoad(getSubjects, [])
-  const [f, setF] = useState<any>(null)
-  const [minutes, setMinutes] = useState<Record<string, number>>({})
-  useEffect(() => { if (data) setF({ energy: data.energy ?? 3, mood: data.mood ?? 3, sleep_hours: data.sleep_hours ?? 7, gym_done: !!data.gym_done,
-    notes: data.notes ?? '' }) }, [data])
-  const save = async () => { try { const r = await putCheckin(date, { ...f, ...(Object.keys(minutes).length ? { study_minutes: minutes } : {}) }); toast(isQueued(r) ? 'Saved offline' : 'Check-in saved'); onClose() } catch (e: any) { toast(e.message) } }
-  return <Sheet title="Evening check-in" onClose={onClose}>{loading || !f ? <Loading error={error} retry={reload} /> : <>
-    <p>{fmtMin(data?.study_minutes_total ?? 0)} study</p>
-    {Object.keys({ ...data?.auto_minutes, ...data?.manual_minutes }).map(id => <div class="srow"><span>{subjects.data?.find(s => s.id === id)?.name ?? id}</span><Stepper value={minutes[id] ?? data?.manual_minutes[id] ?? data?.auto_minutes[id]} step={15} onChange={v => setMinutes({ ...minutes, [id]: v })} /></div>)}
-        <label class="toggle"><span>Gym done</span><input type="checkbox" checked={f.gym_done} onChange={() => setF({ ...f, gym_done: !f.gym_done })} /><i /></label>
-    <Field label="Sleep (hours)"><input type="number" min="0" max="24" step="0.5" value={f.sleep_hours} onInput={e => setF({ ...f, sleep_hours: +(e.target as HTMLInputElement).value })} /></Field>
-    <Field label="Energy (1–5)"><input type="range" min="1" max="5" value={f.energy} onInput={e => setF({ ...f, energy: +(e.target as HTMLInputElement).value })} /><output>{f.energy} of 5</output></Field>
-    <Field label="Mood (1–5)"><input type="range" min="1" max="5" value={f.mood} onInput={e => setF({ ...f, mood: +(e.target as HTMLInputElement).value })} /><output>{f.mood} of 5</output></Field>
-    <Field label="Note"><textarea rows={2} value={f.notes} onInput={e => setF({ ...f, notes: (e.target as HTMLTextAreaElement).value })} /></Field>
-    <button class="btn primary block" onClick={save}>Save check-in</button><button class="btn block" onClick={() => { onClose(); go('log') }}>Open full check-in</button></>}</Sheet>
+  const [was, setWas] = useState<Form | null>(null), [f, setF] = useState<Form | null>(null), [busy, setBusy] = useState(false)
+  useEffect(() => { if (data) { setWas(toForm(data)); setF(toForm(data)) } }, [data])
+  const set = (p: Partial<Form>) => setF((x) => ({ ...x!, ...p })), body = was && f && changes(was, f), auto = data?.auto_minutes ?? {}
+  const save = async () => { setBusy(true); try { const r = await putCheckin(date, body!); toast(isQueued(r) ? 'Saved offline, will sync' : 'Check-in saved'); onClose() } catch (e: any) { toast(e.message); setBusy(false) } }
+  const ids = Object.keys({ ...auto, ...f?.study_minutes })
+  return <Sheet title="How did today go?" onClose={onClose}>{loading || !f ? <Loading error={error} retry={reload} /> : <div class="tdy-check">
+    {ids.length > 0 && <p class="k-meta">{dur(data?.study_minutes_total ?? 0)} of study</p>}
+    {ids.map((id) => <div class="srow"><span>{subjects.data?.find((s) => s.id === id)?.name ?? id}</span><Stepper value={f.study_minutes[id] ?? auto[id]} step={15} onChange={(v) => { const n = { ...f.study_minutes, [id]: v }; if (!v) delete n[id]; set({ study_minutes: n }) }} /></div>)}
+    <label class="toggle"><span>Gym done</span><input type="checkbox" checked={f.gym_done} onChange={() => set({ gym_done: !f.gym_done })} /><i /></label>
+    <Field label="Sleep, in hours"><input type="number" inputMode="decimal" min="0" max="24" step="0.5" placeholder="Not logged yet" value={f.sleep_hours ?? ''} onInput={(e) => { const v = e.currentTarget.value; set({ sleep_hours: v === '' ? null : +v }) }} /></Field>
+    <Scale label="Energy" value={f.energy} onChange={(energy) => set({ energy })} />
+    <Scale label="Mood" value={f.mood} onChange={(mood) => set({ mood })} />
+    <Field label="Note"><textarea rows={2} value={f.notes} onInput={(e) => set({ notes: e.currentTarget.value })} /></Field>
+    <button class="btn primary block" disabled={busy || !body} onClick={save}>Save check-in</button>
+    <p class="k-links"><button type="button" class="k-txt" onClick={() => { onClose(); go('log') }}>Open the full check-in</button></p>
+  </div>}</Sheet>
 }

@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'preact/hooks'
-
 const fmtIST = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' })
 let todayOffset = 0
 export function setToday(d: string) {
   if (/^\d{4}-\d\d-\d\d$/.test(d)) todayOffset = (Date.parse(d + 'T00:00:00Z') - Date.parse(fmtIST.format(new Date()) + 'T00:00:00Z')) / 864e5
 }
 export function today(at = new Date()): string { return fmtIST.format(new Date(at.getTime() + todayOffset * 864e5)) }
+/** The day a moment of the server belongs to, in India. Its timestamps are in UTC, where the day starts 5 and a half hours later. */
+export const dayOf = (iso: string): string => { const t = new Date(iso); return Number.isNaN(+t) ? iso.slice(0, 10) : fmtIST.format(t) }
 export function addDays(d: string, n: number): string {
   const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10)
 }
@@ -14,10 +14,6 @@ export function dayDiff(a: string, b: string): number {
 }
 export function fmtDate(d: string, o: Intl.DateTimeFormatOptions = { weekday: 'short', day: 'numeric', month: 'short' }) {
   return new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { ...o, timeZone: 'UTC' })
-}
-export function fmtMin(m: number): string {
-  m = Math.round(m || 0); const h = Math.floor(m / 60), r = m % 60
-  return h ? (r ? `${h}h ${r}m` : `${h}h`) : `${r}m`
 }
 export function mmss(s: number) { s = Math.max(0, Math.floor(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
 export function uuid7(): string {
@@ -41,10 +37,4 @@ export function useLongPress(cb: () => void, ms = 480) {
     onTouchMove: clear, onTouchCancel: clear,
     onContextMenu: (e: Event) => { e.preventDefault(); cb() },
   }
-}
-
-export function useNow(ms = 1000) {
-  const [n, setN] = useState(Date.now())
-  useEffect(() => { const i = setInterval(() => setN(Date.now()), ms); return () => clearInterval(i) }, [ms])
-  return n
 }

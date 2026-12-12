@@ -9,7 +9,7 @@ A private, single-user study PWA for GATE CS, DA, or both. It combines a daily p
 3. Run `bun start`, sign in, and complete the four-step setup. Choose CS, DA, or both; dates; study hours; optional routine blocks and breaks; and modules. The app creates a plan from topics in the content pack.
 4. For Railway, follow [DEPLOY.md](DEPLOY.md). Mount a persistent volume before starting the service. Never put secrets in `app.config.json`.
 
-For local development, run `bun run dev` for the API and `cd web && bun run dev` for Vite. Run `bun test`, `bun run typecheck`, and `bun run build` before changing a deployment.
+For local development, run `bun run dev` for the API and `cd web && bun run dev` for Vite. Run `bun run test` (the server and web suites, one after the other), `bun run typecheck`, and `bun run build` before changing a deployment.
 
 ## Modules and content
 

@@ -23,14 +23,12 @@ const XT = 'gate.xp.total'
 export function xpTotal(): number { try { return Number(localStorage.getItem(XT)) || 0 } catch { return 0 } }
 /** Level curve: level = floor(sqrt(xp/50)) + 1; next level at 50*level^2 xp. */
 export const levelOf = (xp: number) => Math.floor(Math.sqrt(Math.max(0, xp) / 50)) + 1
-export const levelProgress = (xp: number) => { const lv = levelOf(xp); const lo = 50 * (lv - 1) ** 2, hi = 50 * lv ** 2; return (xp - lo) / (hi - lo) }
 export function addXp(n: number) {
   try { localStorage.setItem(XK, JSON.stringify({ date: today(), xp: xpToday() + n })) } catch { /* private mode */ }
   try { localStorage.setItem(XT, String(xpTotal() + n)) } catch { /* private mode */ }
   xpSubs.forEach((f) => f())
 }
 const xpSubs = new Set<() => void>()
-export const onXp = (f: () => void) => { xpSubs.add(f); return () => { xpSubs.delete(f) } }
 export function recordResult(id: string, r: SessResult) {
   if (sess) sess.results[id] = r
   addXp(xpFor(r))

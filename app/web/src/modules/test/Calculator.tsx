@@ -1,6 +1,7 @@
-import { useRef, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { evaluate, fmt, type AngleMode } from './calc'
 import { Icon } from '../../ui'
+import { cx } from '../../util'
 
 type Key = { l: string; ins?: string; act?: string; cls?: string; aria?: string }
 const K = (l: string, ins?: string, extra: Partial<Key> = {}): Key => ({ l, ins: ins ?? l, ...extra })
@@ -45,20 +46,23 @@ export function Calculator({ onClose }: { onClose: () => void }) {
   }
   const onKey = (e: KeyboardEvent) => {
     const k = e.key
-    if (k === 'Escape') return onClose()
+    if (k === 'Enter' && (e.target as HTMLElement).tagName === 'BUTTON') return // reached with Tab: Enter presses that key
     if (k === 'Enter' || k === '=') { e.preventDefault(); return press({ l: '=', act: 'eq' }) }
     if (k === 'Backspace') return press({ l: '', act: 'bs' })
     if (/^[\d.+\-*/()^!%]$/.test(k)) { e.preventDefault(); press({ l: k, ins: k === '*' ? '×' : k === '/' ? '÷' : k }) }
   }
+  // the keyboard works at once, and focus goes back to the button that opened it
+  const el = useRef<HTMLDivElement>(null), close = useRef(onClose); close.current = onClose
+  useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key === 'Escape') close.current() }; addEventListener('keydown', f); return () => removeEventListener('keydown', f) }, [])
+  useEffect(() => { const was = document.activeElement as HTMLElement | null; el.current?.focus({ preventScroll: true }); return () => was?.focus?.({ preventScroll: true }) }, [])
   return (
-    <div class="calc" role="dialog" aria-label="Scientific calculator" onKeyDown={onKey}>
-      <div class="calc-h"><b>Calculator</b>
-        <button class="chip sm" aria-pressed={mode === 'deg'} onClick={() => setMode(mode === 'deg' ? 'rad' : 'deg')}>{mode === 'deg' ? 'DEG' : 'RAD'}</button>
-        {mem !== 0 && <small aria-label="Memory in use">M</small>}
-        <span class="grow" />
-        <button class="icon-btn" aria-label="Close calculator" onClick={onClose}><Icon.close /></button></div>
-      <output class="calc-d" aria-live="polite"><span class="calc-e">{expr || ' '}</span><b>{res || fmt(cur())}</b></output>
-      <div class="calc-k">{KEYS.flat().map((k) => <button class={'ck ' + (k.cls ?? '')} aria-label={k.aria} onClick={() => press(k)}>{k.l}</button>)}</div>
+    <div class="calc" ref={el} tabIndex={-1} role="dialog" aria-label="Scientific calculator" onKeyDown={onKey}>
+      <div class="calc-h"><h2>Calculator</h2>
+        <button type="button" class="calc-m" aria-label={`Angles in ${mode === 'deg' ? 'degrees' : 'radians'}. Change`} onClick={() => setMode(mode === 'deg' ? 'rad' : 'deg')}>{mode === 'deg' ? 'Degrees' : 'Radians'}</button>
+        {mem !== 0 && <span class="k-meta" role="img" aria-label={`Memory holds ${fmt(mem)}`}>M</span>}
+        <button type="button" class="icon-btn" aria-label="Close calculator" onClick={onClose}><Icon.close /></button></div>
+      <output class="calc-d" aria-live="polite"><span>{expr || ' '}</span><b>{res || fmt(cur())}</b></output>
+      <div class="calc-k">{KEYS.flat().map((k) => <button type="button" class={cx('ex-k', k.cls)} aria-label={k.aria} onClick={(e) => { press(k); if (e.detail) el.current?.focus({ preventScroll: true }) }}>{k.l}</button>)}</div>
     </div>
   )
 }

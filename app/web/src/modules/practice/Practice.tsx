@@ -1,26 +1,27 @@
 import { useMemo, useState } from 'preact/hooks'
-import { useModules } from '../index'
-import { getTopics, getBank, getAttempts, getMistakes, getBlueprint, getBookmarks, getMastery } from '../../api'
-import { Header, Loading, useLoad, Seg, Bar, Icon, Empty, Sheet, Field, SubjIcon, SCOPE_NAME, Art } from '../../ui'
-import { cx, shuffle } from '../../util'
-import { usePrefs, setPrefs } from '../../store'
-import { go } from '../../router'
-import { setQueue, startSession } from '../../queue'
-import { useWeight, WChip, SortToggle, WFootnote } from '../../weight'
-import { DoubtButton } from '../insights/DoubtButton'
-import { byEase, buildPath, nextNode, sessionIds, LEVELS, type PNode } from './path'
-import type { Q, Topic } from '../../types'
+import { getAttempts, getBank, getBlueprint, getBookmarks, getMistakes, type AttemptRec } from '../../api'
+import { Blank, Box, LoadError, Move, Row, Sec, Skeleton } from '../../kit'
 import { Md } from '../../md'
+import { setQueue, startSession } from '../../queue'
+import { go } from '../../router'
+import { setPrefs, usePrefs } from '../../store'
+import { Field, Header, Seg, Sheet, useLoad } from '../../ui'
+import { shuffle } from '../../util'
+import { buildPath, byEase, sessionIds, type QSet } from './path'
+import type { Q, Topic } from '../../types'
 
-type Filter = 'all' | 'shared' | 'cs' | 'da' | 'ga'
+// ---------- the bank and what was answered ----------
 interface Agg { total: number; done: number; correct: number }
+/** The last bank and attempts this session, so a screen you come back to is drawn at once and keeps its scroll position. */
+const seen: { bank?: Q[]; att?: Map<string, AttemptRec> } = {}
 
 export function useBank() {
-  const bank = useLoad(() => getBank().catch(() => [] as Q[]), [])
-  const att = useLoad(getAttempts, [])
+  const bank = useLoad(() => getBank().then((b) => (seen.bank = b)).catch((e) => { if (seen.bank) return seen.bank; throw e }), [])
+  const att = useLoad(() => getAttempts().then((a) => (seen.att = a)), [])
   const { showOutside, showPre2017 } = usePrefs()
-  const visible = bank.data && bank.data.filter((q) => (showOutside || !q.outside_syllabus) && (showPre2017 || !q.pre2017))
-  return { bank: visible, all: bank.data, att: att.data, loading: bank.loading || att.loading, error: bank.error, reload: () => { bank.reload(); att.reload() } }
+  const all = bank.data ?? seen.bank, tried = att.data ?? seen.att
+  const visible = useMemo(() => all?.filter((q) => (showOutside || !q.outside_syllabus) && (showPre2017 || !q.pre2017)), [all, showOutside, showPre2017])
+  return { bank: visible, all, att: tried, loading: !all || !tried, error: bank.error || att.error, reload: () => { bank.reload(); att.reload() } }
 }
 
 export function aggregate(topics: Topic[], bank: Q[] | undefined, att: Map<string, any> | undefined) {
@@ -46,354 +47,194 @@ export function aggregate(topics: Topic[], bank: Q[] | undefined, att: Map<strin
 }
 export const subtreeIds = (kids: Map<string | null, Topic[]>, id: string) => { const s = new Set<string>(); const w = (x: string) => { s.add(x); (kids.get(x) ?? []).forEach((c) => w(c.id)) }; w(id); return s }
 
-const plainTeX = (s: string) => s.replace(/\$/g, '').replace(/\\begin\{[^}]*\}[\s\S]*?\\end\{[^}]*\}/g, '[matrix]').replace(/\\mid/g, '|').replace(/\\cap/g, '∩').replace(/\\cup/g, '∪').replace(/\\(?:leq?|le)\b/g, '≤').replace(/\\(?:geq?|ge)\b/g, '≥').replace(/\\neq?\b/g, '≠').replace(/\\(?:to|rightarrow)\b/g, '→').replace(/\\infty/g, '∞').replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, '($1)/($2)').replace(/\\times/g, '×').replace(/\\(?:cdot|ldots|dots)/g, '·')
-  .replace(/\\(?:operatorname|mathrm|text)\{([^}]*)\}/g, '$1').replace(/\\([a-zA-Z]+)/g, '$1').replace(/[{}]/g, '').replace(/\*\*|`|^\s*- /gm, '').replace(/\s+/g, ' ').trim()
-export const qLabel = (q: Q) => (q.source === 'official' ? `${q.year ?? ''} ${q.paper ?? ''}${q.session && q.session !== q.paper ? ' ' + q.session : ''} Q${q.q_no ?? ''}`.trim() : ((q.level ? `Level ${q.level}: ` : '') + plainTeX(q.stem).slice(0, 52) + (plainTeX(q.stem).length > 52 ? '...' : '')))
+// ---------- words for a question ----------
+const SUP: Record<string, string> = { 1: '¹', 2: '²', 3: '³' } // the only raised digits in the font
+const SYM: Record<string, string> = { cap: '∩', cup: '∪', le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠', to: '→', rightarrow: '→', gets: '←', leftarrow: '←', Rightarrow: '⇒', implies: '⇒', infty: '∞', times: '×', cdot: '·', ldots: '...', dots: '...', cdots: '...', mid: '|', in: '∈', sum: 'Σ', int: '∫', sqrt: '√', sim: '~', neg: '¬', wedge: '∧', vee: '∨', oplus: '⊕', forall: '∀', exists: '∃', bowtie: '⋈', subseteq: '⊆', equiv: '≡', circ: '∘', partial: '∂', langle: '⟨', rangle: '⟩', lfloor: '⌊', rfloor: '⌋', lceil: '⌈', rceil: '⌉', bmod: 'mod',
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', Delta: 'Δ', epsilon: 'ε', varepsilon: 'ε', eta: 'η', theta: 'θ', Theta: 'Θ', lambda: 'λ', mu: 'μ', xi: 'ξ', pi: 'π', Pi: 'Π', rho: 'ρ', sigma: 'σ', Sigma: 'Σ', tau: 'τ', phi: 'φ', varphi: 'φ', Phi: 'Φ', omega: 'ω', Omega: 'Ω',
+  left: '', right: '', quad: ' ', qquad: ' ', displaystyle: '', limits: '', big: '', small: '', large: '', hline: '', mathbb: '', bar: '', hat: '', overline: '', underline: '', textbf: '', textit: '', textsf: '', texttt: '', mathbf: '', mathcal: '', mathrm: '', text: '', operatorname: '', top: 'T' }
+const ARG = '\\{((?:[^{}]|\\{[^{}]*\\})*)\\}', FRAC = new RegExp('\\\\[dt]?frac' + ARG + ARG, 'g')
+const plainTeX = (s: string) => s.replace(/\$/g, '').replace(/\\begin\{[^}]*\}[\s\S]*?\\end\{[^}]*\}/g, '[matrix]')
+  .replace(/\\[dt]?frac\s*(\d)(\d)/g, '$1/$2').replace(/\\[dt]?frac\{(\w+)\}\{(\w+)\}/g, '$1/$2').replace(FRAC, '($1)/($2)')
+  .replace(/\\n\b/g, ' ').replace(/\\([a-zA-Z]+)/g, (_, w: string) => SYM[w] ?? w).replace(/\\[,;!: ]/g, ' ').replace(/\\/g, '').replace(/\^\{?([123])\}?(?!\w)/g, (_, d: string) => SUP[d]).replace(/[{}]/g, '').replace(/\*\*|`|^\s*- /gm, '').replace(/\s+/g, ' ').trim()
+const paperOf = (q: Q) => (q.session || q.paper || '').replace('-', ' ')
+export const qLabel = (q: Q) => (q.source === 'official' ? `${q.year ?? ''} ${paperOf(q)} Q${q.q_no ?? ''}`.trim() : ((q.level ? `Level ${q.level}: ` : '') + plainTeX(q.stem).slice(0, 52) + (plainTeX(q.stem).length > 52 ? '...' : '')))
 export const typeName = (t: string) => (t === 'MCQ' ? 'Multiple choice' : t === 'MSQ' ? 'Select all that apply' : t === 'NAT' ? 'Numerical answer' : t)
 export const qTitle = (q: Q) => (q.source === 'official' ? qLabel(q) : q.level ? `Ladder level ${q.level}` : 'Practice question')
-
-/** Practice home: subjects grouped by paper, each a unit card with progress and a one-tap "Continue" into a short session. */
-export function Practice() {
-  const topics = useLoad(getTopics, [])
-  const { bank, att } = useBank()
-  const [f] = useState<Filter>('all')
-  const w = useWeight(); const { sortW } = usePrefs()
-  const { kids, agg } = useMemo(() => aggregate(topics.data ?? [], bank, att), [topics.data, bank, att])
-  const byId = useMemo(() => new Map((bank ?? []).map((q) => [q.id, q])), [bank])
-  const solved = (q: Q) => !!att?.get(q.id)?.correct
-
-  const roots = (kids.get(null) ?? []).filter((t) => f === 'all' || t.scope === f)
-  const sortBy = (ts: Topic[], root: boolean) => (sortW ? [...ts].sort((a, b) => w.score(b.id, root) - w.score(a.id, root)) : ts)
-  const groups = (['shared', 'cs', 'ga'] as const).map((sc) => [sc, sortBy(roots.filter((t) => t.scope === sc), true)] as const).filter(([, ts]) => ts.length)
-
-  const cont = (t: Topic) => {
-    const ids = subtreeIds(kids, t.id)
-    const qs = (bank ?? []).filter((q) => ids.has(q.topic_id))
-    const nodes = buildPath(qs, solved), n = nextNode(nodes)
-    return { nodes, n, qs }
-  }
-  const startNode = (t: Topic, n: PNode) => {
-    const ids = sessionIds(n, byId, solved)
-    if (!ids.length) return go('practice/' + t.id)
-    startSession(ids, `${t.name}: ${n.kind === 'level' ? 'level ' + n.level : n.title}`, 'practice/' + t.id)
-    go('q/' + ids[0])
-  }
-  // the one card at the top: the subject you started, else the first one with questions
-  const all = groups.flatMap(([, ts]) => ts)
-  const pick = all.find((t) => { const a = agg.get(t.id); return a && a.done > 0 && a.done < a.total && cont(t).n }) ?? all.find((t) => (agg.get(t.id)?.total ?? 0) > 0 && cont(t).n)
-  const pn = pick ? cont(pick).n : undefined
-  const pa = pick ? agg.get(pick.id) : undefined
-  const nodeName = (n: PNode) => (n.kind === 'level' ? `Level ${n.level}: ${LEVELS[(n.level ?? 1) - 1]}` : n.title)
-
-  return (
-    <>
-      <Header title="Practice" sub="Short sets, real questions." />
-      <main class="page">
-        {!pick && !topics.loading && (
-          <section class="card hero" aria-label="Get started">
-            <Art kind="target" />
-            <h2>Start with any subject</h2>
-            <p class="muted">Short sets first, then past papers.</p>
-          </section>
-        )}
-        {pick && pn && pa && (
-          <section class="card cont" aria-label="Continue practising">
-            <small>{pa.done > 0 ? 'Continue where you left off' : 'Start here'}</small>
-            <h2>{pick.name}</h2>
-            <p class="muted">{nodeName(pn)} {'·'} {pa.done} of {pa.total} solved</p>
-            <button class="btn primary block" onClick={() => startNode(pick, pn)}>{pa.done > 0 ? 'Continue' : 'Start'}</button>
-          </section>
-        )}
-        {topics.loading ? <Loading error={topics.error} retry={topics.reload} /> : groups.map(([sc, ts]) => (
-          <section class="subj" aria-label={SCOPE_NAME[sc]}>
-            <h2 class="subj-h"><i /> {SCOPE_NAME[sc]}</h2>
-            <ul class={'list card u-' + sc}>
-              {ts.map((t) => {
-                const a = agg.get(t.id)
-                const pct = a && a.total ? a.done / a.total : 0
-                const done = cont(t).n?.state === 'done' && a && a.total > 0 && a.done >= a.total
-                return (
-                  <li><button class="lrow col" onClick={() => go('practice/' + t.id)}>
-                    <span class="row between gap"><b>{t.name}{done && <span class="crown inl" role="img" aria-label="Mastered"><Icon.crown size={18} /></span>}</b><Icon.chev size={18} /></span>
-                    <small>{a?.done ? `${a.done} of ${a.total} solved` : `${a?.total ?? 0} questions`}</small>
-                    {pct > 0 && <Bar pct={pct} label={`${t.name} progress`} />}
-                    <span><WChip w={w} id={t.id} root /></span>
-                  </button></li>
-                )
-              })}
-            </ul>
-          </section>
-        ))}
-        {!topics.loading && roots.length === 0 && <Empty art="empty" title="No topics yet" />}
-        <div class="more-links">
-          <button class="btn sm" onClick={() => go('browse?by=subject')}>Browse by subject</button>
-          <button class="btn sm" onClick={() => go('browse?by=year')}>Browse by year</button>
-          {w.ready && <SortToggle />}
-        </div>
-        <WFootnote w={w} />
-      </main>
-    </>
-  )
+/** The first words of a question, for a list. Stops before code, tables and pictures. */
+const excerpt = (q: Q) => {
+  const t = plainTeX(q.stem.split(/```|^\s*\||!\[|\$\$/m)[0] || q.stem.replace(/```\w*/g, '')).slice(0, 112)
+  return t.length < 112 ? t : t.slice(0, t.lastIndexOf(' ')) + '...'
 }
+const marksWord = (n: number) => `${n} mark${n === 1 ? '' : 's'}`
+const hard = (q: Q) => (q.difficulty <= 2 ? 'Easy' : q.difficulty === 3 ? 'Medium' : 'Hard')
 
-/** Browse every question grouped by subject or by exam year -> paper. */
-export function Browse({ query }: { query: URLSearchParams }) {
-  const [by, setBy] = useState<'subject' | 'year'>(query.get('by') === 'year' ? 'year' : 'subject')
-  const topics = useLoad(getTopics, [])
-  const { bank, att, loading, error, reload } = useBank()
-  const { kids, agg } = useMemo(() => aggregate(topics.data ?? [], bank, att), [topics.data, bank, att])
-  const [openYear, setOpenYear] = useState<number | null>(null)
-  const [paper, setPaper] = useState<string | null>(null)
+// ---------- lists ----------
+const PAGE = 40
+/** Open question `q` with the 14 after it lined up. `go` adds where we came from, so closing returns to this list. */
+const lineUp = (q: Q, order: Q[]) => { const i = Math.max(0, order.indexOf(q)); setQueue(order.slice(i, i + 15).map((x) => x.id)) }
 
-  const roots = kids.get(null) ?? []
-  const groups = (['shared', 'cs', 'ga'] as const).map((sc) => [sc, roots.filter((t) => t.scope === sc)] as const).filter(([, ts]) => ts.length)
-
-  const official = (bank ?? []).filter((q) => q.source === 'official' && q.year && q.paper === 'CS')
-  const years = [...new Set(official.map((q) => q.year!))].sort((a, b) => b - a)
-  const papersOf = (y: number) => {
-    const g = new Map<string, { paper: string; session: string; n: number }>()
-    for (const q of official.filter((q) => q.year === y)) {
-      const k = `${q.paper}|${q.session ?? q.paper}`
-      if (!g.has(k)) g.set(k, { paper: q.paper ?? '', session: q.session ?? q.paper ?? '', n: 0 })
-      g.get(k)!.n++
-    }
-    return [...g.values()].sort((a, b) => a.session.localeCompare(b.session))
-  }
-  const list = paper && openYear != null ? official.filter((q) => q.year === openYear && `${q.paper}|${q.session ?? q.paper}` === paper) : []
-  const open = (q: Q, order: Q[]) => { const i = order.findIndex((x) => x.id === q.id); setQueue(order.slice(Math.max(0, i), Math.max(0, i) + 15).map((x) => x.id)); go('q/' + q.id) }
-
+function QList({ list, att, next, keep }: { list: Q[]; att?: Map<string, AttemptRec>; next?: Q; keep: Filters }) {
+  const [shown, setShown] = useState(keep.shown)
   return (
-    <>
-      <Header title="Browse questions" onBack={() => go('practice')} sub="All questions, two ways." />
-      <main class="page">
-        <Seg<'subject' | 'year'> value={by} onChange={(v) => { setBy(v); setOpenYear(null); setPaper(null) }} options={[['subject', 'By subject'], ['year', 'By year']]} />
-        {by === 'subject' ? (
-          topics.loading ? <Loading error={topics.error} retry={topics.reload} /> : groups.map(([sc, ts]) => (
-            <section class="subj" aria-label={SCOPE_NAME[sc]}>
-              <h2 class="subj-h"><i /> {SCOPE_NAME[sc]}</h2>
-              <ul class={'list card u-' + sc}>
-                {ts.map((t) => { const a = agg.get(t.id); return (
-                  <li><button class="lrow" onClick={() => go('practice/' + t.id)}>
-                    <span><b>{t.name}</b></span><small>{a?.total ?? 0} questions</small><Icon.chev size={18} />
-                  </button></li>
-                ) })}
-              </ul>
-            </section>
-          ))
-        ) : loading ? <Loading error={error} retry={reload} /> : paper ? (
-          <>
-            <div class="row between gap"><h2 class="h">{openYear} {paper.split('|')[0]}{paper.split('|')[1] !== paper.split('|')[0] ? ' ' + paper.split('|')[1] : ''}</h2><button class="btn sm" onClick={() => setPaper(null)}>All papers</button></div>
-            <ul class="qlist card">{list.map((q) => <QRow q={q} a={att?.get(q.id)} onOpen={() => open(q, list)} />)}</ul>
-            {list.length === 0 && <Empty art="empty" title="No questions">Nothing recorded for this paper.</Empty>}
-          </>
-        ) : (
-          <ul class="list card">
-            {years.map((y) => {
-              const ps = papersOf(y)
-              return (
-                <li>
-                  <button class="lrow" onClick={() => { setOpenYear(openYear === y ? null : y); setPaper(null) }}>
-                    <span><b>{y}</b></span><small>{ps.reduce((n, p) => n + p.n, 0)} questions · {ps.length} paper{ps.length === 1 ? '' : 's'}</small><Icon.chev size={18} />
-                  </button>
-                  {openYear === y && (
-                    <ul class="list sub">
-                      {ps.map((p) => (
-                        <li><button class="lrow" onClick={() => setPaper(`${p.paper}|${p.session}`)}>
-                          <span><b>{p.paper}{p.session !== p.paper ? ' ' + p.session : ''}</b></span><small>{p.n} questions</small><Icon.chev size={18} />
-                        </button></li>
-                      ))}
-                    </ul>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </main>
-    </>
-  )
-}
-
-type Mode = 'path' | 'examples' | 'free' | 'mistakes'
-type St = 'all' | 'new' | 'wrong' | 'starred'
-
-function QRow({ q, a, onOpen, next }: { q: Q; a?: { correct: boolean }; onOpen: () => void; next?: boolean }) {
-  return (
-    <li>
-      <button class={cx('qrow', next && 'next')} onClick={onOpen}>
-        <span class={cx('mark', !a ? 'none' : a.correct ? 'ok' : 'bad')} aria-label={!a ? 'Unattempted' : a.correct ? 'Correct' : 'Wrong'}>{a ? (a.correct ? '✓' : '✗') : ''}</span>
-        <span class="qt">{q.source === 'official' ? qLabel(q) : <><span class="tag">{q.level ? 'Level ' + q.level : 'Practice'}</span><Md text={q.stem}/></>}
-          {(q.needs_review || !q.has_key) && <i class="flagi" title={q.has_key ? 'Needs review' : 'No answer key yet'}><Icon.flag size={13} /></i>}
-          {q.answer_check === 'disagrees' && <i class="flagi bad" title="Our re-solve disagrees with the key"><Icon.flag size={13} /></i>}
-          {q.outside_syllabus && <small class="tag outside">outside syllabus</small>}
-        </span>
-        <span class="qm"><span class="diff" aria-label={`Difficulty ${q.difficulty}`}>{'●'.repeat(q.difficulty)}<s>{'●'.repeat(5 - q.difficulty)}</s></span><small>{typeName(q.type)} {'\u00b7'} {q.marks} mark{q.marks === 1 ? '' : 's'}</small></span>
-      </button>
-    </li>
-  )
-}
-
-const X = [0, 46, 70, 46, 0, -46, -70, -46]
-function PathView({ nodes, color, onOpen }: { nodes: PNode[]; color: string; onOpen: (n: PNode) => void }) {
-  const firstPyq = nodes.findIndex((n) => n.kind === 'pyq')
-  return (
-    <ol class={'path ' + color} aria-label="Learning path">
-      {nodes.map((n, i) => {
-        const x = X[i % X.length]
-        const locked = n.state === 'locked'
-        const label = `${n.kind === 'level' ? `Level ${n.level}, ${n.title}` : n.title}: ${n.sub}${n.state === 'current' ? '. Start here' : ''}${n.state === 'done' ? '. Completed' : ''}${locked ? '. Locked' : ''}`
-        return (
-          <li class="pstep-wrap" style={{ display: 'contents' }}>
-            {i === firstPyq && <div class="path-sep" role="presentation">Past papers, easy to hard</div>}
-            <div class={cx('pstep', n.state === 'current' && 'has-tip')} style={{ '--x': x + 'px' } as any}>
-              <button class={cx('pnode', n.state)} aria-disabled={locked} aria-label={label} onClick={() => { if (!locked) onOpen(n) }}>
-                {n.state === 'current' && <span class="start-tip" aria-hidden="true">Start</span>}
-                {n.kind === 'crown' ? <Icon.crown size={34} /> : locked ? <Icon.lock size={28} /> : n.state === 'done' ? <Icon.check size={34} /> : n.kind === 'level' ? <span class="pnode-in">{n.level}</span> : <Icon.book size={30} />}
-              </button>
-              <span class="plabel"><b>{n.kind === 'level' ? 'Level ' + n.level : n.title}</b><small>{n.kind === 'level' ? n.title + ' · ' + n.sub : n.sub}</small></span>
-            </div>
-          </li>
-        )
+    <div class="syl-qlist">
+      {list.slice(0, shown).map((q, i) => {
+        const a = att?.get(q.id)
+        const note = !q.has_key ? 'No answer key yet.' : q.answer_check === 'disagrees' ? 'The answer key is in doubt.' : q.needs_review ? 'The text needs a check.' : ''
+        return <Row to={'q/' + q.id} onClick={() => lineUp(q, list)} name={q.source === 'official' ? qLabel(q) : q.level ? `Level ${q.level}` : 'Practice question'}
+          gut={a?.correct ? <Box state="on" label="Answered right" /> : a ? <Box n="×" label="Answered wrong" /> : q === next ? <Box n={i + 1} state="next" label="Next, not tried" /> : <Box n={i + 1} label="Not tried" />}
+          meta={<>{hard(q)}, {marksWord(q.marks)}.{note && ' ' + note}{q.outside_syllabus && ' Outside the 2027 syllabus.'} {excerpt(q)}</>} />
       })}
-    </ol>
+      {list.length > shown && <div class="k-pad syl-more"><button class="btn" onClick={() => { keep.shown = shown + PAGE; setShown(keep.shown) }}>Show {Math.min(PAGE, list.length - shown)} more</button></div>}
+    </div>
   )
 }
 
-export function TopicPage({ id, query }: { id: string; query?: URLSearchParams }) {
-  const learnEnabled = useModules().some((m) => m.id === 'learn' && m.enabled)
-  const topics = useLoad(getTopics, [])
+type Progress = 'all' | 'new' | 'wrong' | 'starred'
+interface Filters { src: string; typ: string; year: string; diff: string; st: Progress; shuf: boolean; shown: number }
+/** Filters live as long as the app is open, per address, so closing a question returns to the same list. */
+const kept = new Map<string, Filters>()
+const fresh = (src = 'all'): Filters => ({ src, typ: 'all', year: 'all', diff: 'all', st: 'all', shuf: false, shown: PAGE })
+
+/**
+ * The questions of a chapter or a whole subject: sets, all of them with filters, and the ones answered wrong. Body only,
+ * rows are full bleed. Query: mode=free (all), mode=examples, source=pyq (all, past papers only), atom= one concept.
+ */
+export function Questions({ topic, topics, query, mistakes }: { topic: Topic; topics: Topic[]; query: URLSearchParams; mistakes?: boolean }) {
+  const id = topic.id, base = 'syllabus/' + id
+  const mode = query.get('mode'), source = query.get('source'), atom = query.get('atom') || ''
+  const tab = mistakes ? 'mistakes' : mode === 'examples' ? 'examples' : mode === 'free' || source ? 'all' : 'sets'
   const { bank, all, att, loading, error, reload } = useBank()
   const { showOutside } = usePrefs()
-  const mist = useLoad(() => getMistakes(false).catch(() => []), [])
-  const mastery = useLoad(getMastery, [])
-  const atom = query?.get('atom') || ''
-  const bp = useLoad(() => getBlueprint(id).catch(() => null), [id])
-  const [modeSel, setMode] = useState<Mode>(query?.get('mode') === 'free' ? 'free' : query?.get('mode') === 'examples' ? 'examples' : 'path')
-  const [year, setYear] = useState('all'); const [diff, setDiff] = useState('all'); const [st, setSt] = useState<St>('all'); const [src, setSrc] = useState(query?.get('source') === 'pyq' ? 'pyq' : 'all'); const [typ, setTyp] = useState('all')
-  const [shuf, setShuf] = useState(0); const [filtersOpen, setFiltersOpen] = useState(false)
-  const w = useWeight(); const { sortW } = usePrefs()
-  const bms = useLoad(getBookmarks, [])
+  const wrong = useLoad(() => getMistakes(false).catch(() => []), [])
+  const starred = useLoad(getBookmarks, [])
+  const concepts = useLoad(() => getBlueprint(id).then((b) => b?.atoms ?? []).catch(() => []), [id])
+  const [open, setOpen] = useState(false)
 
-  const topic = topics.data?.find((t) => t.id === id)
-  const { kids, agg } = useMemo(() => aggregate(topics.data ?? [], bank, att), [topics.data, bank, att])
-  const ids = useMemo(() => subtreeIds(kids, id), [kids, id])
-  const inScope = (bank ?? []).filter((q) => ids.has(q.topic_id) && (!atom || q.atoms?.includes(atom)))
-  const byId = useMemo(() => new Map((bank ?? []).map((q) => [q.id, q])), [bank])
-  const hiddenCount = (all ?? []).filter((q) => ids.has(q.topic_id) && q.outside_syllabus).length
-  const years = [...new Set(inScope.filter((q) => q.year).map((q) => q.year!))].sort((a, b) => b - a)
+  const key = `${id}?${query}`
+  if (!kept.has(key)) kept.set(key, fresh(source === 'pyq' ? 'pyq' : 'all'))
+  const keep = kept.get(key)!
+  const [, redraw] = useState(0)
+  const set = (p: Partial<Filters>) => { Object.assign(keep, p, { shown: PAGE }); redraw((n) => n + 1) }
+  const { src, typ, year, diff, st, shuf } = keep
+
+  const ids = useMemo(() => subtreeIds(aggregate(topics, undefined, undefined).kids, id), [topics, id])
+  const mine = useMemo(() => (bank ?? []).filter((q) => ids.has(q.topic_id) && (!atom || q.atoms?.includes(atom))), [bank, ids, atom])
   const solved = (q: Q) => !!att?.get(q.id)?.correct
-  const subjectScore = (id:string) => { const xs=(mastery.data?.chapters??[]).filter((x:any)=>topics.data?.find(t=>t.id===x.topic_id)?.subject_id===id); return xs.length?Math.round(xs.reduce((n:number,x:any)=>n+x.score,0)/xs.length):0 }
-  const nodes = useMemo(() => buildPath(inScope, solved), [inScope.length, att, atom, id])
-  const examples = useMemo(() => {
-    const lad = inScope.filter((q) => q.source !== 'official' && q.level)
-    const pick = (lv: number) => lad.filter((q) => q.level === lv).sort((a, b) => (a.order_in_topic ?? 0) - (b.order_in_topic ?? 0))[0]
-    return [pick(1), pick(3), pick(5)].filter(Boolean) as Q[]
-  }, [inScope.length, atom])
-  const a = agg.get(id)
-  const pctDone = inScope.length ? inScope.filter(solved).length / inScope.length : 0
-  const parent = topic?.parent_id ? topics.data?.find((t) => t.id === topic.parent_id) : undefined
-  const chapters = sortW ? [...(kids.get(id) ?? [])].sort((a, b) => w.score(b.id, false) - w.score(a.id, false)) : (kids.get(id) ?? [])
-  const atomName = atom ? bp.data?.atoms?.find((x) => x.id === atom)?.name : undefined
+  const sets = useMemo(() => buildPath(mine, solved), [mine, att])
+  const list = useMemo(() => {
+    if (tab === 'mistakes') { const m = new Set((wrong.data ?? []).map((x) => x.question_id)); return mine.filter((q) => m.has(q.id)).sort((a, b) => Number(solved(a)) - Number(solved(b)) || byEase(a, b)) } // still wrong first
+    const [lo, hi] = diff === 'all' ? [1, 5] : diff.split('-').map(Number)
+    const l = mine.filter((q) => (src === 'all' || (src === 'ladder' ? q.source !== 'official' : src === 'pyq' ? q.source === 'official' && !q.pre2017 : q.pre2017))
+      && (typ === 'all' || q.type === typ) && (year === 'all' || String(q.year) === year) && q.difficulty >= lo && q.difficulty <= hi
+      && (st === 'all' || (st === 'new' ? !att?.has(q.id) : st === 'starred' ? !!starred.data?.has(q.id) : !!att?.get(q.id) && !solved(q))))
+    return shuf ? shuffle(l) : l.sort(byEase)
+  }, [tab, mine, att, wrong.data, starred.data, src, typ, year, diff, st, shuf])
+  const years = useMemo(() => [...new Set(mine.filter((q) => q.year).map((q) => q.year!))].sort((a, b) => b - a), [mine])
+  const outside = useMemo(() => (all ?? []).filter((q) => ids.has(q.topic_id) && q.outside_syllabus).length, [all, ids])
 
-  let list = inScope
-  if (modeSel === 'mistakes') { const m = new Set((mist.data ?? []).map((x) => x.question_id)); list = list.filter((q) => m.has(q.id)) }
-  if (src === 'ladder') list = list.filter((q) => q.source !== 'official'); else if (src === 'pyq') list = list.filter((q) => q.source === 'official' && !q.pre2017); else if (src === 'old') list = list.filter((q) => q.pre2017)
-  if (typ !== 'all') list = list.filter((q) => q.type === typ)
-  if (year !== 'all') list = list.filter((q) => String(q.year) === year)
-  if (diff !== 'all') { const [x, y] = diff.split('-').map(Number); list = list.filter((q) => q.difficulty >= x && q.difficulty <= y) }
-  if (st === 'new') list = list.filter((q) => !att?.has(q.id))
-  if (st === 'starred') list = list.filter((q) => bms.data?.has(q.id))
-  if (st === 'wrong') list = list.filter((q) => att?.get(q.id) && !att.get(q.id)!.correct)
-  list = shuf ? shuffle(list) : [...list].sort(byEase)
-
-  const back = 'practice/' + id + (atom ? '?atom=' + atom : '')
-  const openNode = (n: PNode) => {
-    if (n.kind === 'crown') return
-    const s = sessionIds(n, byId, solved)
-    if (!s.length) return
-    startSession(s, `${topic?.name ?? 'Practice'}: ${n.kind === 'level' ? 'level ' + n.level : n.title}`, back)
-    go('q/' + s[0])
+  const at = (path: string, m = '') => `${base}/${path}${[m, atom && 'atom=' + encodeURIComponent(atom)].filter(Boolean).map((x, i) => (i ? '&' : '?') + x).join('')}`
+  const openSet = (s: QSet) => {
+    const pick = sessionIds(s, new Map(mine.map((q) => [q.id, q])), solved)
+    if (!pick.length) return
+    startSession(pick, `${topic.name}: ${s.kind === 'level' ? 'level ' + s.level : s.title}`, at('questions')); go('q/' + pick[0])
   }
-  const open = (q: Q, order: Q[]) => { const i = order.findIndex((x) => x.id === q.id); setQueue(order.slice(Math.max(0, i), Math.max(0, i) + 15).map((x) => x.id)); go('q/' + q.id) }
-  const scope = topic?.scope ?? 'shared'
+  const inAtom = atom ? concepts.data?.find((x) => x.id === atom)?.name : undefined
+  const only = atom && <p class="k-meta k-pad syl-only"><span>Only the questions on: {inAtom ? inAtom.includes('$') ? <Md text={inAtom} /> : inAtom : 'one concept'}.</span> <a class="k-txt" href={`#/${base}/questions`} onClick={(e) => { e.preventDefault(); go(`${base}/questions`, true) }}>Show the whole chapter</a></p>
+  const seg = <div class="k-pad"><Seg value={tab === 'examples' ? 'sets' : tab} options={[['sets', 'Sets'], ['all', 'All questions'], ['mistakes', 'Mistakes']]}
+    onChange={(t) => go(t === 'mistakes' ? at('mistakes') : at('questions', t === 'all' ? 'mode=free' : ''), true)} /></div>
 
-  const filtersOn = [src, typ, year, diff, st].filter((x) => x !== 'all').length + (atom ? 1 : 0) + (shuf ? 1 : 0)
-  const startNext = list.find((q) => !att?.has(q.id))
-  const mscore = (mastery.data?.chapters ?? []).find((x: any) => x.topic_id === id)?.score ?? 0
+  if (loading) return <>{seg}{error ? <LoadError error={error} retry={reload} /> : <Skeleton rows={7} />}</>
+  if (!mine.length && tab !== 'mistakes') return <>{seg}{only}<Blank>No questions here yet.</Blank></>
 
+  if (tab === 'sets') {
+    const cur = sets.find((s) => s.state === 'current')
+    return (
+      <>
+        {seg}{only}
+        {cur && <div class="k-pad syl-move"><Move onClick={() => openSet(cur)} title={`${cur.done ? 'Continue' : 'Start'} ${cur.kind === 'level' ? 'level ' + cur.level : cur.title.toLowerCase()}`}
+          line={`${cur.kind === 'level' ? cur.title.split(': ')[1] : cur.note}, ${sessionIds(cur, new Map(mine.map((q) => [q.id, q])), solved).length} questions`} /></div>}
+        <div class="syl-list">
+          <Row name="3 worked examples" meta="Easy to hard, each with its solution" to={at('questions', 'mode=examples')} />
+          {sets.map((s, i) => <Row name={s.title} meta={s.note} locked={s.state === 'locked'} onClick={s.state === 'locked' ? undefined : () => openSet(s)}
+            gut={<Box n={s.level ?? i - 4} state={s.state === 'done' ? 'on' : s.state === 'current' ? 'next' : s.state === 'locked' ? 'lock' : undefined} />}
+            fact={s.total ? `${s.done} of ${s.total}` : 'None yet'} />)}
+        </div>
+      </>
+    )
+  }
+
+  if (tab === 'examples') {
+    const ladder = mine.filter((q) => q.source !== 'official' && q.level).sort((a, b) => (a.order_in_topic ?? 0) - (b.order_in_topic ?? 0))
+    const three = [1, 3, 5].map((l) => ladder.find((q) => q.level === l)).filter(Boolean) as Q[]
+    return (
+      <>
+        {seg}{only}
+        {three.length === 0 ? <Blank action={<button class="btn" onClick={() => go(at('questions'), true)}>Open the sets</button>}>No worked examples here yet.</Blank> : <>
+          <div class="k-pad syl-move"><Move title={`Start: ${three.length} worked example${three.length === 1 ? '' : 's'}`} line="Easy to hard, each with its solution" onClick={() => { lineUp(three[0], three); go('q/' + three[0].id) }} /></div>
+          <div class="syl-list">{three.map((q, i) => <Row n={i + 1} name={['Easy', 'Medium', 'Hard'][[1, 3, 5].indexOf(q.level!)]} meta={`${typeName(q.type)}, ${marksWord(q.marks)}. ${excerpt(q)}`} to={'q/' + q.id} onClick={() => lineUp(q, three)} />)}</div>
+        </>}
+      </>
+    )
+  }
+
+  const on = [src, typ, year, diff, st].filter((x) => x !== 'all').length + (atom ? 1 : 0) + (shuf ? 1 : 0)
+  const next = tab === 'mistakes' ? list[0] : list.find((q) => !att?.has(q.id)) ?? list.find((q) => !solved(q))
+  const count = `${list.length} question${list.length === 1 ? '' : 's'}`
   return (
     <>
-      <Header title={topic?.name ?? 'Topic'} onBack={() => go(parent ? 'practice/' + parent.id : 'practice')} sub="Basics → past papers." />
-      <main class={'page topic u-' + scope}>
-        <section class="psum" aria-label="Chapter progress">
-          <div class="ucard-s"><Bar pct={pctDone} label="Solved" /><small>{inScope.filter(solved).length} of {inScope.length} solved</small></div>
-          <div class="more-links">
-            {learnEnabled && <button class="btn sm" onClick={() => go('learn/' + id)}><Icon.book size={16} /> Read the concepts</button>}
-            {atom && <button class="btn sm" onClick={() => go('practice/' + id)}>Concept: {atomName ?? 'selected'} {'✕'}<span class="sr"> Show the whole chapter</span></button>}
-          </div>
-        </section>
+      {seg}{only}
+      {next && <div class="k-pad syl-move"><Move title={tab === 'mistakes' ? 'Try them again' : 'Start next'} line={tab === 'mistakes' ? count : qLabel(next)} onClick={() => { lineUp(next, list); go('q/' + next.id) }} /></div>}
+      {tab === 'all' && <div class="k-pad syl-tools"><span class="k-meta">{count}{shuf ? ', shuffled' : ', easiest first'}</span><button class="btn sm" onClick={() => setOpen(true)}>Filters{on > 0 && <span class="syl-n" aria-label={`, ${on} on`}>{on}</span>}</button></div>}
+      {list.length > 0 ? <QList key={key + on + list.length} list={list} att={att} next={next} keep={keep} />
+        : tab === 'mistakes' ? <Blank>Wrong answers collect here.</Blank> : <Blank action={<button class="btn" onClick={() => set(fresh())}>Clear the filters</button>}>No questions match these filters.</Blank>}
+      {open && <FilterSheet {...{ keep, set, years, outside, showOutside, count: list.length, atom }} atoms={topic.parent_id ? concepts.data ?? [] : []} onAtom={(a) => go(`${base}/questions?mode=free${a ? '&atom=' + encodeURIComponent(a) : ''}`, true)} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
 
-        {chapters.length > 0 && (
-          <section aria-label="Chapters">
-            <div class="row between"><h2 class="h">Chapters</h2>{w.ready && <SortToggle />}</div>
-            <ul class="list card">{chapters.map((c) => { const g = agg.get(c.id); return (
-              <li><button class="lrow" onClick={() => go('practice/' + c.id)}><span>{c.name} <WChip w={w} id={c.id} root={false} /></span><small>{g?.done ?? 0} of {g?.total ?? 0}</small><Icon.chev size={18} /></button></li>
-            ) })}</ul>
-          </section>
-        )}
+function FilterSheet({ keep, set, years, outside, showOutside, count, atom, atoms, onAtom, onClose }: { keep: Filters; set: (p: Partial<Filters>) => void; years: number[]; outside: number; showOutside: boolean; count: number; atom: string; atoms: { id: string; name: string }[]; onAtom: (a: string) => void; onClose: () => void }) {
+  const pick = (label: string, value: string, change: (v: string) => void, options: [string, string][]) =>
+    <Field label={label}><select value={value} onChange={(e) => change((e.target as HTMLSelectElement).value)}>{options.map(([v, l]) => <option value={v}>{l}</option>)}</select></Field>
+  return (
+    <Sheet title="Filters" onClose={onClose}>
+      {pick('Where from', keep.src, (src) => set({ src }), [['all', 'Everything'], ['ladder', 'Practice questions'], ['pyq', 'Past papers, 2017 onwards'], ['old', 'Past papers before 2017']])}
+      {pick('Question type', keep.typ, (typ) => set({ typ }), [['all', 'Any type'], ['MCQ', 'Multiple choice (one answer)'], ['MSQ', 'Select all that apply'], ['NAT', 'Numerical answer']])}
+      {years.length > 0 && pick('Year', keep.year, (year) => set({ year }), [['all', 'Any year'], ...years.map((y): [string, string] => [String(y), String(y)])])}
+      {pick('Difficulty', keep.diff, (diff) => set({ diff }), [['all', 'Any difficulty'], ['1-2', 'Easy'], ['3-3', 'Medium'], ['4-5', 'Hard']])}
+      {pick('Your progress', keep.st, (st) => set({ st: st as Progress }), [['all', 'All questions'], ['new', 'Not tried yet'], ['wrong', 'Got wrong before'], ['starred', 'Saved by you']])}
+      {atoms.length > 0 && pick('Concept', atom, onAtom, [['', 'All concepts'], ...atoms.map((x): [string, string] => [x.id, x.name.replace(/\$/g, '')])])}
+      <label class="toggle compact"><span>Shuffle the order</span><input type="checkbox" checked={keep.shuf} onChange={() => set({ shuf: !keep.shuf })} /><i /></label>
+      {outside > 0 && <label class="toggle compact"><span>Include {outside} questions outside the 2027 syllabus</span><input type="checkbox" checked={showOutside} onChange={() => setPrefs({ showOutside: !showOutside })} /><i /></label>}
+      <div class="two sheet-btns"><button class="btn" onClick={() => set(fresh())}>Clear all</button><button class="btn primary" onClick={onClose}>Show {count}</button></div>
+    </Sheet>
+  )
+}
 
-        <Seg<Mode> value={modeSel} onChange={setMode} options={[['path', 'Path'], ['examples', '3 examples'], ['free', 'All questions'], ['mistakes', 'Mistakes']]} />
-
-        {loading ? <Loading error={error} retry={reload} /> : modeSel === 'path' ? (
-          inScope.length === 0 ? <Empty art="empty" title="No questions here yet">Nothing here yet.</Empty>
-            : <PathView nodes={nodes} color={'u-' + scope} onOpen={openNode} />
-        ) : modeSel === 'examples' ? (
-          <>
-            <small class="muted">3 worked questions, easy → hard, each with formula + solution.</small>
-            <ul class="qlist card">
-              {examples.map((q, i) => <li class="lrow" style="list-style:none"><button class="lrow" style="width:100%" onClick={() => open(q, examples)}>
-                <span><b>{['Easy', 'Medium', 'Hard'][i]}</b> <span class="tag">Level {q.level}</span><small class="concept-line">{typeName(q.type)} · {q.marks} mark{q.marks === 1 ? '' : 's'} · has solution</small></span><Icon.chev size={18} />
-              </button></li>)}
-            </ul>
-            {examples.length === 0 && <Empty art="empty" title="No examples yet">Worked examples are generated per chapter.</Empty>}
-          </>
-        ) : (
-          <>
-            <div class="row between gap">
-              <small class="muted">{list.length} question{list.length === 1 ? '' : 's'}{shuf ? ', shuffled' : ', easiest first'}</small>
-              <span class="row gap">
-                {modeSel === 'free' && <button class="btn sm" onClick={() => setFiltersOpen(true)}>Filters{filtersOn > 0 && <span class="badge-n" aria-label={`${filtersOn} filter${filtersOn === 1 ? '' : 's'} on`}>{filtersOn}</span>}</button>}
-                {startNext && <button class="btn sm primary" onClick={() => open(startNext, list)}>Start next</button>}
-              </span>
-            </div>
-            <ul class="qlist card">{list.map((q) => <QRow q={q} a={att?.get(q.id)} onOpen={() => open(q, list)} />)}</ul>
-            {list.length === 0 && <Empty art="empty" title={inScope.length ? 'No matches' : 'No questions yet'}>{inScope.length ? (modeSel === 'mistakes' ? 'Wrong answers collect here.' : 'Loosen a filter to see more.') : 'Nothing here yet.'}</Empty>}
-          </>
-        )}
-
-        <details class="more-about">
-          <summary>About this chapter</summary>
-          <div class="more-body">
-            {mscore > 0 && <p>Your mastery: <b>{mscore}%</b></p>}
-            {a && a.done > 0 && <p>Accuracy so far: <b>{Math.round((a.correct / a.done) * 100)}%</b></p>}
-            {topic && <p><WChip w={w} id={id} root={!topic.parent_id} /></p>}
-            <DoubtButton refType="chapter" refId={id} />
-          </div>
-        </details>
+/** browse?by=year: every past paper, newest first. &at=2019|CS1 is one paper. */
+export function Browse({ query }: { query: URLSearchParams }) {
+  const { bank, att, loading, error, reload } = useBank()
+  const at = query.get('at') ?? ''
+  const papers = useMemo(() => {
+    const m = new Map<string, Q[]>()
+    for (const q of bank ?? []) if (q.source === 'official' && q.year) { const k = `${q.year}|${q.session || q.paper}`; m.get(k)?.push(q) ?? m.set(k, [q]) }
+    return [...m].sort(([a], [b]) => b.slice(0, 4).localeCompare(a.slice(0, 4)) || a.localeCompare(b))
+  }, [bank])
+  const years = [...new Set(papers.map(([k]) => k.slice(0, 4)))]
+  const list = useMemo(() => [...(papers.find(([k]) => k === at)?.[1] ?? [])].sort((a, b) => Number(a.q_no) - Number(b.q_no) || String(a.q_no).localeCompare(String(b.q_no), undefined, { numeric: true })), [papers, at])
+  const next = list.find((q) => !att?.has(q.id))
+  const keep = kept.get('browse' + at) ?? kept.set('browse' + at, { ...fresh(), shown: 100 }).get('browse' + at)!
+  const name = (k: string) => k.slice(5).replace(/^(CS|DA)(\d)$/, '$1 paper, session $2').replace(/^(CS|DA)$/, '$1 paper').replace('DA-sample', 'DA sample paper')
+  return (
+    <>
+      <Header title={at ? `${at.slice(0, 4)}, ${name(at)}` : 'Past papers by year'} crumb={at ? 'Past papers by year' : 'Test'} />
+      <main class="page k-flush">
+        {loading ? error ? <LoadError error={error} retry={reload} /> : <Skeleton rows={8} /> : at ? list.length === 0 ? <Blank>Nothing recorded for this paper.</Blank> : <>
+          {next && <div class="k-pad syl-move"><Move title="Start next" line={qLabel(next)} onClick={() => { lineUp(next, list); go('q/' + next.id) }} /></div>}
+          <QList list={list} att={att} next={next} keep={keep} />
+        </> : papers.length === 0 ? <Blank>No past papers yet.</Blank> : years.map((y) => <section aria-label={y}><Sec title={y} />
+          {papers.filter(([k]) => k.startsWith(y)).map(([k, qs]) => <Row flat name={name(k)} fact={`${qs.filter((q) => att?.has(q.id)).length} of ${qs.length} tried`} to={`browse?by=year&at=${encodeURIComponent(k)}`} />)}
+        </section>)}
       </main>
-      {filtersOpen && (
-        <Sheet title="Filters" onClose={() => setFiltersOpen(false)}>
-          <Field label="Where from"><select value={src} onChange={(e) => setSrc((e.target as HTMLSelectElement).value)}><option value="all">Everything</option><option value="ladder">Practice questions</option><option value="pyq">Past papers, 2017 onwards</option><option value="old">Past papers before 2017</option></select></Field>
-          <Field label="Question type"><select value={typ} onChange={(e) => setTyp((e.target as HTMLSelectElement).value)}><option value="all">Any type</option><option value="MCQ">Multiple choice (one answer)</option><option value="MSQ">Select all that apply</option><option value="NAT">Numerical answer</option></select></Field>
-          {years.length > 0 && <Field label="Year"><select value={year} onChange={(e) => setYear((e.target as HTMLSelectElement).value)}><option value="all">Any year</option>{years.map((y) => <option value={y}>{y}</option>)}</select></Field>}
-          <Field label="Difficulty"><select value={diff} onChange={(e) => setDiff((e.target as HTMLSelectElement).value)}><option value="all">Any difficulty</option><option value="1-2">Easy</option><option value="3-3">Medium</option><option value="4-5">Hard</option></select></Field>
-          <Field label="Your progress"><select value={st} onChange={(e) => setSt((e.target as HTMLSelectElement).value as St)}><option value="all">All questions</option><option value="new">Not tried yet</option><option value="wrong">Got wrong before</option><option value="starred">Saved by you</option></select></Field>
-          {!chapters.length && (bp.data?.atoms?.length ?? 0) > 0 && <Field label="Concept"><select value={atom} onChange={(e) => go('practice/' + id + ((e.target as HTMLSelectElement).value ? '?atom=' + (e.target as HTMLSelectElement).value : ''), true)}><option value="">All concepts</option>{bp.data!.atoms!.map((x) => <option value={x.id}>{x.name}</option>)}</select></Field>}
-          <label class="toggle compact"><span>Shuffle the order</span><input type="checkbox" checked={!!shuf} onChange={() => setShuf(shuf ? 0 : Date.now())} /><i /></label>
-          {hiddenCount > 0 && <label class="toggle compact"><span>Include {hiddenCount} questions outside the 2027 syllabus</span><input type="checkbox" checked={showOutside} onChange={() => setPrefs({ showOutside: !showOutside })} /><i /></label>}
-          <div class="two sheet-btns"><button class="btn" onClick={() => { setSrc('all'); setTyp('all'); setYear('all'); setDiff('all'); setSt('all'); setShuf(0) }}>Clear all</button><button class="btn primary" onClick={() => setFiltersOpen(false)}>Show {list.length}</button></div>
-        </Sheet>
-      )}
     </>
   )
 }

@@ -20,40 +20,78 @@ export interface NavEnv {
   now(): number
   toast(message: string): void
   notify(): void
-  parentOf?(topicId: string): string | null | undefined
+  /** Chapter of a question, when it is known. */
+  topicOf?(questionId: string): string | undefined
 }
 
-const TAB_ROOTS = ['today', 'learn', 'practice', 'test', 'cards', 'plan', 'log', 'stats', 'settings', 'insights', 'mistakes', 'calendar', 'search']
 export const HOME = 'today'
+export const TABS = ['today', 'syllabus', 'test', 'you'] as const
+export type TabId = (typeof TABS)[number]
 
-export const tabOf = (path: string) => {
-  const first = path.split(/[/?]/)[0]
-  return first === 'q' || first === 'mistakes' || first === 'priority' || first === 'drill' || first === 'browse' ? 'practice' : first === 'dev' ? 'settings' : first === 'calendar' ? 'plan' : first
-}
-export const isHome = (raw: string) => { const p = raw.split('?')[0].replace(/\/+$/, ''); return p === '' || p === HOME }
+const split = (raw: string) => raw.split('?')[0].split('/').filter(Boolean)
+/** A chapter id has a dot ("ga.quant"), a subject id never does ("ga"). So no topic list is needed to tell them apart. */
+const isChapter = (id: string) => id.includes('.')
+const subjectOf = (chapter: string) => chapter.split('.')[0]
+/** Under `learn/` these are screens of their own; anything else there is a subject or a chapter. */
+const LEARN_PAGES = ['readiness', 'course', 'sheet'], LEARN_LISTS = ['notes', 'bookmarks']
 
-/** The screen "one level up" for a route; null for Today. `parentOf` lets Learn/Practice resolve subject -> chapter. */
-export function parentRoute(raw: string, parentOf?: (topicId: string) => string | null | undefined): string | null {
-  const parts = raw.split('?')[0].split('/').filter(Boolean)
-  const [a, b, c] = parts
-  if (!a || a === HOME) return null
-  if (parts.length === 1) return TAB_ROOTS.includes(a) || ['priority', 'drill'].includes(a) ? (a === 'priority' || a === 'drill' ? 'practice' : HOME) : HOME
+/** Where a route lives now. Old routes (bookmarks, plan tasks, reminders) map to their new home; everything else comes back unchanged. */
+export function resolveRoute(raw: string): string {
+  const [a, b, c] = split(raw), at = raw.indexOf('?'), query = at < 0 ? '' : raw.slice(at)
   switch (a) {
-    case 'learn': {
-      if (b === 'sheet' || b === 'course' || b === 'readiness') return c ? 'learn/' + c : 'learn'
-      if (c) return `learn/${b}`
-      const p = parentOf?.(b); return p ? 'learn/' + p : 'learn'
-    }
-    case 'practice': { const p = parentOf?.(b); return p ? 'practice/' + p : 'practice' }
-    case 'browse': return 'practice'
+    case 'learn':
+      if (!b) return 'syllabus'
+      if (LEARN_LISTS.includes(b)) return raw
+      if (LEARN_PAGES.includes(b)) return c ? raw : 'syllabus'
+      return c ? raw : 'syllabus/' + b + query
+    case 'practice':
+      if (!b) return 'syllabus'
+      // "Past papers: Algorithms" asks for a subject's questions, not for its chapter list
+      return 'syllabus/' + b + (isChapter(b) || query ? '/questions' + query : '')
+    case 'browse': return new URLSearchParams(query).get('by') === 'year' ? raw : 'syllabus'
+    case 'cards': return b === 'deck' && c && isChapter(c) ? `syllabus/${c}/cards` : raw
+    case 'plan': return b === 'calendar' ? 'calendar' : raw
+    default: return raw
+  }
+}
+
+/** The tab a route belongs to. */
+export function tabOf(raw: string): TabId {
+  const [a, b] = split(raw)
+  switch (a) {
+    case undefined: case 'today': case 'plan': case 'calendar': return 'today'
+    case 'learn': return LEARN_LISTS.includes(b) ? 'you' : 'syllabus' // My notes and Saved questions are opened from You
+    case 'syllabus': case 'practice': case 'search': return 'syllabus'
+    case 'test': case 'browse': case 'drill': return 'test'
+    default: return 'you'
+  }
+}
+/** Screens that take the whole window: no tabs, no rail. They are never what a tab goes back to. */
+export function isFullScreen(raw: string): boolean {
+  const [a, b, c] = split(raw)
+  return a === 'q' || a === 'mistakes' || (a === 'test' && (b === 'run' || b === 'result')) || (a === 'cards' && (b === 'review' || b === 'game'))
+    || (a === 'learn' && !!c && b !== 'course' && b !== 'sheet')
+}
+export const isHome = (raw: string) => { const p = split(raw); return !p.length || (p.length === 1 && p[0] === HOME) }
+
+/** The screen one level up; null for Today. `topicOf` gives the chapter of a question, when it is known. */
+export function parentRoute(route: string, topicOf?: (questionId: string) => string | undefined): string | null {
+  const raw = resolveRoute(route), [a, b, c] = split(raw)
+  if (isHome(raw)) return null
+  switch (a) {
+    case 'syllabus': return c ? `syllabus/${b}` : !b ? HOME : isChapter(b) ? 'syllabus/' + subjectOf(b) : 'syllabus'
+    case 'learn': return LEARN_LISTS.includes(b) ? 'you' : 'syllabus/' + (LEARN_PAGES.includes(b) ? c : b)
+    case 'search': return 'syllabus'
     case 'q': {
       const from = new URLSearchParams(raw.split('?')[1] ?? '').get('from')
-      return from && !from.startsWith('q/') && !from.startsWith('/') ? from : 'practice'
+      if (from && !/^(q)?\//.test(from)) return resolveRoute(from)
+      const topic = topicOf?.(b); return topic ? `syllabus/${topic}/questions` : 'syllabus'
     }
-    case 'test': return 'test'
-    case 'cards': return 'cards'
-    case 'plan': return 'plan'
-    case 'insights': return HOME
+    case 'browse': case 'drill': return 'test'
+    case 'test': case 'plan': case 'calendar': return b ? a : HOME
+    case 'cards': return b ? 'cards' : 'you'
+    case 'dev': return 'settings'
+    case 'stats': case 'log': case 'settings': case 'insights': case 'mistakes': case 'priority': return 'you'
     default: return HOME
   }
 }
@@ -62,6 +100,7 @@ export class Nav {
   layers: { id: number; close: () => void }[] = []
   private seq = 0
   private pending = 0
+  private starting = false
   private deferred: (() => void)[] = []
   private unguarded = false
   private exitAt = -1e12
@@ -70,10 +109,18 @@ export class Nav {
 
   get depth(): number { return this.h.state?.i ?? 1 }
 
-  /** Call once at startup. A fresh load (no state) is depth 1 and still needs a guard entry below it. */
-  init() {
+  /**
+   * Call once at startup. A fresh load (no state) is depth 1 and still needs a guard entry below it. A reload comes back on the entry of the sheet
+   * that was open, and nothing is open now: step down to the entry of the screen, or the first Back would do nothing. True while that is under way.
+   */
+  init(): boolean {
     if (this.h.state?.i == null) { this.h.replaceState({ i: 1, l: 0 }, '', '#/' + this.env.raw()); this.unguarded = true }
+    const l = this.h.state?.l ?? 0
+    if (!l) return false
+    this.pending++; this.starting = true; this.h.go(-l); return true
   }
+  /** The browser did not answer the step down (its history was cut): go on from here. */
+  giveUp() { if (this.starting) { this.h.replaceState({ ...this.h.state, l: 0 }, ''); this.onPop() } }
   /** Needs a user gesture in Chrome, otherwise "back" skips the entry. Safe to call repeatedly. */
   armGuard() {
     if (!this.unguarded || this.h.state?.i !== 1 || (this.h.state?.l ?? 0) !== 0) return
@@ -94,8 +141,9 @@ export class Nav {
     if (k > 0) this.h.go(-k); else then()
   }
 
+  /** Every move goes through here, so an old route can never become an entry. */
   go(path: string, replace = false) {
-    const raw = path.replace(/^[#/]+/, '')
+    const raw = resolveRoute(path.replace(/^[#/]+/, ''))
     this.settled(() => this.unwindLayers(() => {
       this.armGuard()
       const url = '#/' + raw
@@ -113,7 +161,7 @@ export class Nav {
     this.forceReplace = true
     try {
       if (typeof fallback === 'function') fallback()
-      else this.go(fallback || parentRoute(this.env.raw()) || HOME, true)
+      else this.go(fallback || parentRoute(this.env.raw(), this.env.topicOf) || HOME, true)
     } finally { this.forceReplace = false }
   }
 
@@ -141,6 +189,7 @@ export class Nav {
 
   /** popstate (hardware back, gesture, history.back, forward). */
   onPop() {
+    this.starting = false
     if (this.pending > 0) this.pending--
     const s = this.h.state ?? { i: 1, l: 0 }
     const l = s.l ?? 0
@@ -152,7 +201,7 @@ export class Nav {
 
   private guardHit() {
     const raw = this.env.raw()
-    const parent = isHome(raw) ? null : parentRoute(raw, this.env.parentOf)
+    const parent = isHome(raw) ? null : parentRoute(raw, this.env.topicOf)
     const to = '#/' + (parent ?? raw)
     if (parent === null) {
       if (this.env.now() - this.exitAt < 2000) { this.exitAt = -1e12; this.h.back(); return }

@@ -1,11 +1,13 @@
 # Handoff: GATE 2027 prep app (updated 2026-10-12, ~12:10 IST)
 
+> **Dec 2026:** the UI was rebuilt (design v3). Read [spec 17](17-one-paper.md) first. Anything below about the Learn, Practice and Review tabs describes the older UI.
+
 > Everything is on `master` and live (ff88c2c): the owner's declutter pass (062a885), merged with `polish/app` (search, goal rings, review fixes). The branch is deleted. Deploy master as usual.
 
 Start a new session with: **"continue from app/spec/HANDOFF.md"**. Read this file, then `MEMORY.md` (auto-loaded), then the specs it names.
 
 ## Key facts
-- **Live app:** https://gate27-production.up.railway.app (password `sunny12345`; the API token is in `../.gate27-secrets`)
+- **Live app:** https://gate27-production.up.railway.app (password in `.gate27-secrets`; the API token is in `../.gate27-secrets`)
 - **Repo:** `app/`, git on `master`. Commit with `--no-gpg-sign` plus a Co-Authored-By line.
 - **Safe deploy** (agents may be editing the tree):
   1. Commit only the finished files.

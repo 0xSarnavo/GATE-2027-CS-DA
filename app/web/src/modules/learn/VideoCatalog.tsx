@@ -1,51 +1,70 @@
 import { useState } from 'preact/hooks'
-import { getVideoChapter, getVideoCourse, getVideoProgress, getVideosForConcept, putVideoProgress } from '../../api'
-import { Header, Loading, useLoad, toast } from '../../ui'
-import { go } from '../../router'
+import { getVideoChapter, getVideoCourse, getVideoProgress, putVideoProgress } from '../../api'
+import { Blank, Box, LoadError, Row, Sec, Skeleton } from '../../kit'
+import { Header, toast, useLoad } from '../../ui'
 import { mmss } from '../../util'
-import { Md } from '../../md'
+import { Go, Txt } from '../syllabus/data'
 import { openVideo, type VideoClip } from './VideoPlayer'
 
-function chips(v: VideoClip & Record<string,any>) {
-  const lang = (v.lang || v.language || 'en').toLowerCase()
-  return <div class="video-chip-row"><span class="tag">{lang === 'en' ? 'EN' : 'Hinglish'}</span>{v.published && <span class="tag">{v.published.slice(0,4)}</span>}{v.duration_s && <span class="tag">{mmss(v.duration_s)}</span>}{!v.concepts?.some(c => c.start_s > 0) && <small class="muted">timestamps pending</small>}</div>
+type Video = VideoClip & { lang?: string; language?: string; channel?: string; published?: string; why?: string }
+
+const long = (s: number) => { const m = Math.max(1, Math.round(s / 60)), h = Math.floor(m / 60); return h ? `${h} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min` }
+const about = (v: Video) => [v.channel, (v.lang || v.language || 'en').toLowerCase() === 'en' ? 'English' : 'Hinglish', v.published?.slice(0, 4)].filter(Boolean).join(', ')
+
+/** One video: the whole row plays it. A clip says where in the video it starts. */
+function VideoRow({ v, name, start = 0 }: { v: Video; name?: string; start?: number }) {
+  return <Row flat name={<Txt s={name || v.title || 'Video'} />} meta={<>{name && v.title ? <>{v.title}. </> : null}{about(v)}{start > 0 ? `, from ${mmss(start)}` : ''}</>}
+    fact={v.duration_s ? long(v.duration_s) : undefined} onClick={() => openVideo({ ...v, start_s: start })} />
 }
-function VideoItem({ v, start = 0, title }: { v: VideoClip & Record<string,any>; start?: number; title?: string }) {
-  return <div class="video-item"><b><Md text={title || v.title || 'Video'} /></b>{chips(v)}<button class="btn sm" onClick={() => openVideo({ ...v, start_s: start })}>Watch{start > 0 ? ' from ' + mmss(start) : ''}</button></div>
+/** The videos found for one concept. */
+export const ClipRows = ({ items }: { items: Video[] }) => <div>{items.map((v) => <VideoRow v={v} start={v.start_s || 0} />)}</div>
+
+/** A whole lecture, with a way to start at one of its concepts when someone has noted where they are. */
+function Lecture({ v, nameOf }: { v: Video; nameOf: (atom: string) => string }) {
+  const [open, setOpen] = useState(false), points = (v.concepts ?? []).filter((c) => nameOf(c.atom_id)).sort((a, b) => a.start_s - b.start_s)
+  return <div class="vd-one">
+    <VideoRow v={v} />
+    {points.length > 0 && <div class="k-pad"><div class="k-links"><button type="button" class="k-txt" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide the concepts' : 'Start at a concept'}</button></div></div>}
+    {open && <div class="vd-points">{points.map((c) => <Row time={mmss(c.start_s)} name={<Txt s={nameOf(c.atom_id)} />} onClick={() => openVideo({ ...v, start_s: c.start_s })} />)}</div>}
+  </div>
 }
 
+/** Videos of a chapter (shown inside its hub). */
 export function VideoCatalog({ topic }: { topic: string }) {
-  const { data, loading } = useLoad(() => getVideoChapter(topic), [topic])
-  if (loading) return <section class="card"><h2>Videos</h2><Loading /></section>
-  const concepts = data?.concepts || []
-  const full = data?.full_lectures || [], more = data?.more_videos || []
-  return <section class="card" aria-label="Videos"><h2>Videos</h2>
-    {!concepts.length && !full.length && !more.length && <p class="muted">No curated videos for this chapter yet.</p>}
-    {!!concepts.length && <><h3>By concept</h3><div class="video-list">{concepts.map((c: any) => c.video ? <VideoItem v={c.video} title={c.name + ' · ' + (c.video.title || 'Video')} start={c.video.start_s || 0} /> : <div class="video-item"><Md text={c.name}/><small class="muted">No clip yet</small></div>)}</div></>}
-    {!!full.length && <><h3>Full lectures</h3><div class="video-list">{full.map((v: any) => <div><VideoItem v={v} /><details><summary>Concept jump points</summary>{v.concepts.length ? v.concepts.map((c: any) => <button class="video-chapter" onClick={() => openVideo({ ...v, start_s: c.start_s })}><span>{mmss(c.start_s)}</span><Md text={data.concepts.find((x:any)=>x.atom_id===c.atom_id)?.name || c.atom_id} /></button>) : <p class="muted">Timestamps pending.</p>}</details></div>)}</div></>}
-    {!!more.length && <><h3>More videos</h3><div class="video-list">{more.map((v: any) => <VideoItem v={v} />)}</div></>}
-  </section>
+  const { data, loading, error, reload } = useLoad(() => getVideoChapter(topic), [topic])
+  if (error) return <LoadError error={error} retry={reload} />
+  if (loading) return <Skeleton rows={4} />
+  const all: { atom_id: string; name: string; video?: Video | null }[] = data?.concepts ?? [], clips = all.filter((c) => c.video)
+  const full: Video[] = data?.full_lectures ?? [], more: Video[] = data?.more_videos ?? [], nameOf = (atom: string) => all.find((c) => c.atom_id === atom)?.name ?? ''
+  if (!clips.length && !full.length && !more.length) return <Blank>No videos for this chapter yet.</Blank>
+  return <div class="vd">
+    {clips.length > 0 && <section><Sec title="By concept" /><div>{clips.map((c) => <VideoRow v={c.video!} name={c.name} start={c.video!.start_s || 0} />)}</div></section>}
+    {full.length > 0 && <section><Sec title="Full lectures" />{full.map((v) => <Lecture v={v} nameOf={nameOf} />)}</section>}
+    {more.length > 0 && <section><Sec title={clips.length || full.length ? 'More videos' : 'Videos'} />{more.map((v) => <Lecture v={v} nameOf={nameOf} />)}</section>}
+  </div>
 }
 
-export function ConceptVideos({ topic, atom }: { topic: string; atom: string }) {
-  const { data } = useLoad(() => getVideosForConcept(topic, atom), [topic, atom])
-  if (!data?.items?.length) return null
-  return <section class="card"><h2>Videos for this concept</h2><div class="video-list">{data.items.map((v: any) => <VideoItem v={v} start={v.start_s || 0} />)}</div></section>
-}
-
+/** One lecture per chapter, in order, with what has been watched. */
 export function VideoCourse({ subject }: { subject: string }) {
   const course = useLoad(() => getVideoCourse(subject), [subject])
-  const progress = useLoad(getVideoProgress, [])
+  const progress = useLoad(() => getVideoProgress().catch(() => null), [])
   const [busy, setBusy] = useState('')
-  const tick = async (v: VideoClip, done: boolean) => { if (!v.id) return; setBusy(v.id); try { await putVideoProgress(v.id, 0, done); await progress.reload() } catch { toast('Could not save video progress') } finally { setBusy('') } }
-  return <><Header title="Video course" onBack={() => go('learn/' + subject)} /><main class="page"><h2>Video course</h2>
-    {course.loading ? <Loading error={course.error} retry={course.reload} /> : !course.data?.chapters?.length ? <p>No chapters yet.</p> : <ol class="video-list">{course.data.chapters.map((c: any) => {
-      const lead = c.full_lectures[0] as VideoClip | undefined
-      const clips = lead ? [lead] : c.concepts.filter((x:any)=>x.video).map((x:any)=>x.video) as VideoClip[]
-      return <li class="card"><h3><Md text={c.name}/></h3>{!clips.length ? <p class="muted">No curated videos yet.</p> : clips.map(v => {
-        const done = !!progress.data?.items?.find((p:any)=>p.video_id===v.id)?.completed
-        return <div class="row gap wrap"><button class="btn sm grow" onClick={() => openVideo(v)}><Md text={v.title || 'Watch'}/></button><button class="btn sm" disabled={busy===v.id} aria-pressed={done} onClick={() => tick(v,!done)}>{done ? '✓ Watched' : '○ Unwatched'}</button></div>
-      })}<button class="btn sm" onClick={() => go('learn/' + c.id)}>Open chapter</button></li>
-    })}</ol>}
-  </main></>
+  const seen = (v: Video) => !!progress.data?.items?.find((p: any) => p.video_id === v.id)?.completed
+  const tick = async (v: Video, on: boolean) => {
+    if (!v.id || busy) return
+    setBusy(v.id)
+    try { await putVideoProgress(v.id, 0, on); await progress.reload() } catch { toast('Could not save it. Try again.') } finally { setBusy('') }
+  }
+  const chapters = ((course.data?.chapters ?? []) as any[]).map((c) => ({ id: c.id as string, name: c.name as string, clips: (c.full_lectures[0] ? [c.full_lectures[0]] : c.concepts.flatMap((x: any) => x.video ?? [])) as Video[] })).filter((c) => c.clips.length)
+  return <>
+    <Header title="Video course" sub={chapters.length ? 'One lecture for each chapter, in order.' : undefined} onBack />
+    <main class="page k-flush vd">
+      {course.error ? <LoadError error={course.error} retry={course.reload} /> : course.loading ? <Skeleton /> : !chapters.length ? <Blank action={<div class="k-links"><Go to={'syllabus/' + subject}>Open the chapters</Go></div>}>No videos for this subject yet.</Blank>
+        : chapters.map((c) => <section>
+          <Sec title={c.name} fact={<Go to={'syllabus/' + c.id}>Open chapter</Go>} />
+          <div>{c.clips.map((v) => <Row flat name={<Txt s={v.title || 'Video'} />} meta={[about(v), v.duration_s && long(v.duration_s)].filter(Boolean).join(', ')} onClick={() => openVideo(v)}
+            control={<button type="button" class="icon-btn" aria-pressed={seen(v)} aria-label={`Watched: ${v.title || 'video'}`} onClick={() => tick(v, !seen(v))}><Box state={seen(v) ? 'on' : undefined} label="" /></button>} />)}</div>
+        </section>)}
+    </main>
+  </>
 }

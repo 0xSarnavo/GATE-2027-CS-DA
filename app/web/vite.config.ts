@@ -37,7 +37,7 @@ function versionServiceWorker(): Plugin {
       const sw = path.join(dist, 'sw.js')
       const source = fs.readFileSync(sw, 'utf8')
       const version = createHash('sha256').update(assets).update(fs.readFileSync(path.join(dist, 'index.html'))).update(fs.readFileSync(path.join(dist, 'manifest.webmanifest'))).update(source).digest('hex').slice(0, 12)
-      const extra = fs.readdirSync(path.join(dist, 'assets')).filter(name => /(\.(js|css)|nunito[^/]*\.woff2)$/.test(name)).map(name => '/assets/' + name)
+      const extra = fs.readdirSync(path.join(dist, 'assets')).filter(name => /(\.(js|css)|schibsted[^/]*\.woff2)$/.test(name)).map(name => '/assets/' + name)
       fs.writeFileSync(sw, source.replace('__BUILD_VERSION__', version).replace('const EXTRA = []', `const EXTRA = ${JSON.stringify(extra)}`))
     },
   }

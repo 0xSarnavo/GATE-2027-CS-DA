@@ -1,5 +1,7 @@
 # Information architecture: Learn · Practice · Test
 
+> **Partly retired by [spec 17](17-one-paper.md) (Dec 2026).** Where the two differ, spec 17 wins.
+
 Hierarchy everywhere: **Subject → Chapter → Concept**.
 - **Subject** is a root topic in `seed/topics.json`, such as Algorithms or Probability.
 - **Chapter** is a leaf topic, such as `algo.dp`.

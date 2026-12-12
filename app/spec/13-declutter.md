@@ -1,5 +1,7 @@
 # Declutter pass: "pages are congested, not easy to understand" (owner, 2026-10-07)
 
+> **Partly retired by [spec 17](17-one-paper.md) (Dec 2026).** Where the two differ, spec 17 wins.
+
 **Goal:** every screen answers "what is this and what do I do here?" within 3 seconds. Keep the v2 look (black and white + orange, chunky). Remove, merge and hide things instead of restyling them.
 
 ## Rules

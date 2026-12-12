@@ -1,5 +1,7 @@
 # Design system v2: playful, chunky, path-based (Duolingo-inspired)
 
+> **Partly retired by [spec 17](17-one-paper.md) (Dec 2026).** Where the two differ, spec 17 wins.
+
 > **Owner update, 2026-10-07. This overrides the colour tokens below.**
 > - **Base:** black and white only. Light mode: white bg `#FFFFFF`, ink `#0A0A0A`. Dark mode: true black `#000000` bg, raised surfaces `#111111` / `#1A1A1A`, ink `#FFFFFF`. Neutrals are greys only (`#F2F2F2`, `#E5E5E5`, `#BDBDBD`, `#757575`, `#2A2A2A`), with no blue or green tints in the greys.
 > - **One accent: ORANGE.** Primary `#FF7A00`, 3D shadow edge `#CC5F00`, light tint `#FFF1E5` (dark-mode tint `#2A1606`). It replaces green as the primary colour on buttons, the current path node, progress fills, streaks and active tabs.
